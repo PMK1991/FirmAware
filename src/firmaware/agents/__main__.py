@@ -23,11 +23,13 @@ from ..rag.__main__ import (
 from ..rag.corpus import load_manifest
 from ..rag.generate import judge_from_env
 from .briefing import SimulatedEmailSink, guardrail_config_from_env, run_briefing_agent
+from .evaluate import evaluate_agents
 from .orchestrator import run_orchestrator
 from .store import WorkflowStore, store_from_uri
 
 DEFAULT_METADATA = Path("demo") / "artifacts" / "metadata.json"
 DEFAULT_SIMULATED_EMAIL_DIR = Path("outputs") / "simulated_emails"
+DEFAULT_EVAL_REPORT = Path("outputs") / "agent_eval.json"
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -107,6 +109,18 @@ def _parser() -> argparse.ArgumentParser:
     )
     status_cmd.add_argument("deployment_id")
     status_cmd.add_argument("--db", default=None, help="workflow DB URI (default SQLite)")
+
+    eval_cmd = commands.add_parser(
+        "eval",
+        help="run the fixed-probe agentic evaluation suite (offline by default, or --live with Foundry/Claude)",
+    )
+    eval_cmd.add_argument("--corpus", type=Path, default=DEFAULT_CORPUS)
+    eval_cmd.add_argument("--upcoming", type=Path, default=DEFAULT_UPCOMING)
+    eval_cmd.add_argument("--scores", type=Path, default=DEFAULT_SCORES)
+    eval_cmd.add_argument("--metadata", type=Path, default=DEFAULT_METADATA)
+    eval_cmd.add_argument("--live", action="store_true", help="run with real writer & cross-model critic")
+    eval_cmd.add_argument("--no-refine", action="store_true", help="disable 1-hop RAG refinement")
+    eval_cmd.add_argument("--out", type=Path, default=DEFAULT_EVAL_REPORT)
     return parser
 
 
@@ -325,6 +339,60 @@ def _cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_eval(args: argparse.Namespace) -> int:
+    _load_env()
+    reason = _missing(args.corpus / "manifest.json", args.upcoming, args.scores)
+    if reason:
+        print(f"[agents] eval not run: {reason}")
+        return NOT_RUN
+
+    writer = None
+    critic = None
+    if args.live:
+        writer = _generator()
+        if writer is None:
+            print("[agents] eval --live not run: no generator configured in .env (Foundry or Anthropic)")
+            return NOT_RUN
+        critic = judge_from_env() or writer
+
+    records = load_manifest(args.corpus)["documents"]
+    backend = _backend(args.corpus)
+    upcoming_df = pd.read_csv(args.upcoming)
+    scores_df = pd.read_csv(args.scores)
+    threshold = _load_threshold(args.metadata)
+
+    report = evaluate_agents(
+        records=records,
+        backend=backend,
+        upcoming_df=upcoming_df,
+        scores_df=scores_df,
+        writer=writer,
+        critic=critic,
+        threshold=threshold,
+        enable_refinement=not args.no_refine,
+    )
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+    print(
+        f"[agents] eval mode={report['mode']} probes={report['probes']} "
+        f"writer={report['writer']} critic={report['critic']} passed={report['passed']}"
+    )
+    print(f"[agents] verdicts={report['verdicts']}")
+    for gate, ok in report["gates"].items():
+        val = report["rates"].get(gate)
+        print(f"[agents]   gate {gate:28s}: {'PASS' if ok else 'FAIL'} (rate={val})")
+    if report["critic_benchmark"] is not None:
+        cb = report["critic_benchmark"]
+        print(
+            f"[agents] critic benchmark: recall={cb['critic_flaw_recall']} "
+            f"combined_recall={cb['combined_gate_flaw_recall']} "
+            f"clean_controls={cb['clean_control_pass_rate']}"
+        )
+    print(f"[agents] wrote {args.out}")
+    return 0 if report["passed"] else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "assess":
@@ -339,6 +407,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_outcome(args)
     if args.command == "status":
         return _cmd_status(args)
+    if args.command == "eval":
+        return _cmd_eval(args)
     return 1
 
 

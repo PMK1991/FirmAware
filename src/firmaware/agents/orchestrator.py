@@ -8,6 +8,7 @@ live here as explicit Python assertions raising `OrchestratorError`.
 
 from __future__ import annotations
 
+import re
 import time
 import uuid
 
@@ -101,11 +102,19 @@ def decide_verdict(
     return "recommend_deploy", reasons
 
 
-def _summary_withhold_reasons(text: str) -> list[str]:
+_SUMMARY_ID_TOKENS = re.compile(
+    r"\b(?:UPC|DEP|SITE|DEV|TRK|DEC|SYNTH)_[A-Za-z0-9_-]+\b", re.IGNORECASE
+)
+
+
+def _summary_withhold_reasons(text: str, deployment_id: str | None = None) -> list[str]:
     reasons: list[str] = []
     if not text.strip():
         reasons.append("empty summary")
-    if _number_tokens(text) or EVIDENCE_LABEL.search(text):
+    cleaned = _SUMMARY_ID_TOKENS.sub("", text)
+    if deployment_id:
+        cleaned = re.sub(re.escape(deployment_id), "", cleaned, flags=re.IGNORECASE)
+    if _number_tokens(cleaned) or EVIDENCE_LABEL.search(text):
         reasons.append("used standalone numbers outside document citations")
     if POLICY_LANGUAGE.search(text):
         reasons.append("used policy or obligation language outside verbatim policy quotes")
@@ -124,18 +133,19 @@ def _build_summary(
     if generator is None:
         return None, None, None
 
-    policy_summary = "; ".join(policy.reasons) if policy.reasons else "none matched"
+    # Omit verbatim policy rules from the summarizer prompt (they are rendered
+    # verbatim in their own card); prompting with "Policy" nudges models to
+    # echo the word "policy", which triggers POLICY_LANGUAGE withholding.
     prompt = (
         f"FINAL ADVISORY VERDICT (already decided): {verdict}\n"
-        f"VERDICT REASONS: {'; '.join(verdict_reasons)}\n\n"
-        f"ML SPECIALIST\n{ml.context_block}\n"
-        f"ML Trusted: {checker.ml_trusted} ({'; '.join(checker.ml_trust_reasons) or 'ok'})\n\n"
-        f"POLICY SPECIALIST\nMatched policies: {policy_summary}\n\n"
-        f"RAG SPECIALIST\nVerdict: {rag.verdict}\n"
-        f"Evidence trust: {checker.rag_trusted} ({'; '.join(checker.rag_trust_reasons) or 'ok'})\n"
-        f"External provenance: {rag.has_external_provenance}\n"
-        f"RAG Explanation: {rag.explanation or rag.withheld or '(none)'}\n\n"
-        f"CHECKER\nAgree: {checker.agree} ({checker.agreement_reason})"
+        f"ML PREDICTION: {ml.prediction} ({ml.risk_band} band) for {ml.vendor_name} {ml.device_type}\n"
+        f"ACTIVE RISK FLAGS: {', '.join(ml.active_flags) or 'none'}\n"
+        f"ML TRUSTED: {checker.ml_trusted} ({'; '.join(checker.ml_trust_reasons) or 'ok'})\n\n"
+        f"RAG EVIDENCE VERDICT: {rag.verdict}\n"
+        f"RAG TRUSTED: {checker.rag_trusted} ({'; '.join(checker.rag_trust_reasons) or 'ok'})\n"
+        f"EXTERNAL PROVENANCE: {rag.has_external_provenance}\n"
+        f"RAG EXPLANATION: {rag.explanation or rag.withheld or '(none)'}\n\n"
+        f"CHECKER AGREEMENT: {checker.agree} ({checker.agreement_reason})"
     )
     result = generate_structured(
         generator,
@@ -148,7 +158,7 @@ def _build_summary(
     if result.data is None:
         return None, None, result.error
     text = result.data["summary"].strip()
-    violations = _summary_withhold_reasons(text)
+    violations = _summary_withhold_reasons(text, deployment_id=ml.deployment_id)
     if violations:
         return None, None, "; ".join(violations)
     return text, generator.name, None

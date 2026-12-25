@@ -16,7 +16,7 @@ from ..structured import generate_structured
 from .prioritizer import case_facts_block
 
 _IDENTIFIER_TOKENS = re.compile(
-    r"\b(?:UPC|DEP|SITE|DEV|TRK|DEC)_[A-Za-z0-9_-]+\b", re.IGNORECASE
+    r"\b(?:UPC|DEP|SITE|DEV|TRK|DEC|SYNTH)_[A-Za-z0-9_-]+\b", re.IGNORECASE
 )
 _BULLET_LINE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+", re.MULTILINE)
 _OVERCONFIDENT = re.compile(
@@ -25,8 +25,11 @@ _OVERCONFIDENT = re.compile(
 )
 
 
-def _briefing_number_tokens(text: str) -> set[str]:
+def _briefing_number_tokens(text: str, extra_ids: tuple[str, ...] = ()) -> set[str]:
     stripped = _IDENTIFIER_TOKENS.sub("", text)
+    for ident in extra_ids:
+        if ident:
+            stripped = re.sub(re.escape(ident), "", stripped, flags=re.IGNORECASE)
     stripped = EVIDENCE_LABEL.sub("", CITATION.sub("", stripped))
     return set(NUMBER.findall(stripped.replace(",", "")))
 
@@ -67,8 +70,9 @@ def deterministic_briefing_checks(
     if sentences < 2 or sentences > 5:
         violations.append(f"body has {sentences} sentence(s); expected 3 to 4 sentences")
 
-    allowed_numbers = _briefing_number_tokens(result.ml.context_block)
-    stray = sorted(_briefing_number_tokens(body) - allowed_numbers)
+    extra_ids = (result.deployment_id, result.ml.site_id)
+    allowed_numbers = _briefing_number_tokens(case_facts_block(result), extra_ids=extra_ids)
+    stray = sorted(_briefing_number_tokens(body, extra_ids=extra_ids) - allowed_numbers)
     if stray:
         violations.append(f"body contains ungrounded number(s): {', '.join(stray)}")
 

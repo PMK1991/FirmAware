@@ -25,7 +25,9 @@ def case_facts_block(result: OrchestratorResult) -> str:
         or "none"
     )
     return (
-        f"DEPLOYMENT FACTS\n{result.ml.context_block}\n"
+        f"DEPLOYMENT FACTS\n"
+        f"Deployment ID: {result.deployment_id}\n"
+        f"{result.ml.context_block}\n"
         f"Site ID: {result.ml.site_id}\n"
         f"Unseen categories (OOD): {unseen_lines}\n\n"
         f"POLICY SPECIALIST\n"
