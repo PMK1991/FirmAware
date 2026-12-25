@@ -122,6 +122,58 @@ def rag_available() -> bool:
         and importlib.util.find_spec("pdfplumber") is not None
     )
 
+
+def _request_headers() -> dict[str, str]:
+    """Read HTTP request headers injected by Container Apps Entra Easy Auth."""
+    try:
+        raw = st.context.headers
+        return {str(k).lower(): str(v).strip() for k, v in dict(raw).items() if v}
+    except Exception:  # noqa: BLE001 - absent outside a live Streamlit request
+        return {}
+
+
+def resolve_workflow_posture() -> tuple[str, str | None, str | None]:
+    """Resolve effective workflow mode (`readonly` | `operator`), Entra actor, and warning.
+
+    Fails closed: requesting `FIRMAWARE_WORKFLOW_MODE=operator` without
+    Container Apps Entra ID Easy Auth headers (`X-MS-CLIENT-PRINCIPAL-NAME` or
+    `X-MS-CLIENT-PRINCIPAL-ID`) downgrades to `readonly` with zero write controls.
+    """
+    requested = os.getenv("FIRMAWARE_WORKFLOW_MODE", "readonly").strip().lower()
+    if requested != "operator":
+        return "readonly", None, None
+
+    headers = _request_headers()
+    actor = (
+        headers.get("x-ms-client-principal-name")
+        or headers.get("x-ms-client-principal-id")
+        or None
+    )
+    if not actor:
+        return (
+            "readonly",
+            None,
+            (
+                "Operator workflow mode was requested, but Entra ID Easy Auth identity "
+                "headers are absent. Downgraded to read-only mode (all write controls disabled)."
+            ),
+        )
+    return "operator", actor, None
+
+
+def resolve_workflow_store(effective_mode: str):
+    """Open the configured workflow store lazily, without creating files in readonly mode."""
+    uri = os.getenv("FIRMAWARE_WORKFLOW_DB_URI", "").strip()
+    if not uri:
+        return None
+    if effective_mode == "readonly" and uri.startswith("sqlite:///") and uri != "sqlite:///:memory:":
+        db_path = Path(uri.removeprefix("sqlite:///"))
+        if not db_path.is_file():
+            return None
+    from firmaware.agents.store import store_from_uri
+
+    return store_from_uri(uri)
+
 st.set_page_config(
     page_title="FirmAware",
     page_icon="🎛",
@@ -726,6 +778,379 @@ def render_evidence_section(selected_id: str, row: pd.Series, run_key: str) -> N
             )
 
 
+AGENT_VERDICT_STYLE = {
+    "recommend_block": (RED, "RECOMMEND BLOCK"),
+    "recommend_caution": (AMBER, "RECOMMEND CAUTION"),
+    "recommend_deploy": (GREEN, "RECOMMEND DEPLOY"),
+}
+STATUS_COLOR = {
+    "GO": GREEN,
+    "APPROVED": GREEN,
+    "NO_GO": RED,
+    "REJECTED": RED,
+    "HUMAN_APPROVAL_NEEDED": AMBER,
+    "MANUAL_REVIEW": AMBER,
+}
+
+
+def _pill(label: str, color: str) -> str:
+    return (
+        f'<span style="display:inline-block; font-family:\'JetBrains Mono\',monospace; '
+        f"font-size:11px; font-weight:600; color:{color}; "
+        f"border:1px solid {color}; border-radius:4px; padding:2px 8px; "
+        f'margin-right:6px;">{html.escape(label)}</span>'
+    )
+
+
+def render_workflow_readonly_section(selected_id: str, store) -> None:
+    """Read-only workflow status, latest Checker audit, and physical outcomes."""
+    try:
+        latest_status = store.get_latest_status(selected_id)
+        latest_run = store.latest_agent_run(selected_id)
+        outcomes = store.get_outcomes(selected_id)
+    except Exception as error:  # noqa: BLE001 - surfaced cleanly without breaking page
+        st.caption(f"Workflow history unavailable: {error}")
+        return
+
+    if not latest_status and not latest_run and not outcomes:
+        return
+
+    st.markdown(
+        '<div class="fa-section">Agentic Workflow Status (Read-Only)</div>',
+        unsafe_allow_html=True,
+    )
+    parts = ['<div class="fa-panel"><div class="fa-panel-label">Persisted Audit State</div>']
+    if latest_status:
+        status_val = str(latest_status["status"])
+        s_color = STATUS_COLOR.get(status_val, INK_MUTED)
+        parts.append(
+            f'<div class="fa-field"><b>Latest status</b> {_pill(status_val, s_color)} '
+            f'<code>{html.escape(str(latest_status.get("tracking_label", "")))}</code> '
+            f'({html.escape(str(latest_status.get("recorded_at", "")))})</div>'
+        )
+    if latest_run:
+        verdict = str(latest_run["verdict"])
+        v_color, v_label = AGENT_VERDICT_STYLE.get(verdict, (INK_MUTED, verdict.upper()))
+        ml_t = "ML Trusted" if latest_run.get("ml_trusted") else "ML Untrusted"
+        rag_t = "RAG Trusted" if latest_run.get("rag_trusted") else "RAG Untrusted"
+        agree = latest_run.get("agree")
+        agree_label = (
+            "Agree: N/A"
+            if agree is None
+            else ("Agree: Yes" if int(agree) == 1 else "Agree: Conflict")
+        )
+        parts.append(
+            f'<div class="fa-field" style="margin-top:8px;"><b>Last assessment</b> '
+            f"{_pill(v_label, v_color)}"
+            f"{_pill(ml_t, GREEN if latest_run.get('ml_trusted') else AMBER)}"
+            f"{_pill(rag_t, GREEN if latest_run.get('rag_trusted') else AMBER)}"
+            f"{_pill(agree_label, INK_MUTED if agree is None else (GREEN if int(agree) == 1 else RED))}"
+            f"</div>"
+        )
+        parts.append(
+            f'<div class="fa-field"><b>Run ID</b> <code>{html.escape(str(latest_run["run_id"]))}</code> '
+            f'<b>Prompt</b> <code>{html.escape(str(latest_run.get("prompt_version", "")))}</code></div>'
+        )
+    if outcomes:
+        latest_out = outcomes[-1]
+        parts.append(
+            f'<div class="fa-field"><b>Latest physical outcome</b> '
+            f'<code>{html.escape(str(latest_out["actual_outcome"]))}</code> '
+            f'by {html.escape(str(latest_out["recorded_by"]))} '
+            f'({html.escape(str(latest_out["recorded_at"]))})</div>'
+        )
+    parts.append("</div>")
+    st.markdown(one_line_html(parts), unsafe_allow_html=True)
+
+
+def render_operator_workflow_section(
+    selected_id: str,
+    scores_df: pd.DataFrame,
+    threshold_val: float,
+    run_key: str,
+    store,
+    actor_id: str,
+) -> None:
+    """Entra-authenticated Cross-Checker assessment and caution-only Briefing trigger."""
+    st.markdown(
+        '<div class="fa-section">Operator Agentic Workflow — Cross-Checker &amp; Briefing</div>',
+        unsafe_allow_html=True,
+    )
+    st.caption(f"Authenticated Entra operator: `{actor_id}`")
+
+    if not rag_available():
+        st.caption(
+            "Cross-Checker requires the corpus manifest and a configured Search or local RAG backend."
+        )
+        return
+
+    assess_key = f"agent-assessment|{run_key}|{selected_id}"
+    brief_key = f"agent-briefing|{run_key}|{selected_id}"
+
+    if st.button("Run Cross-Checker Assessment", type="primary", key=f"assess|{selected_id}"):
+        from firmaware.agents.orchestrator import run_orchestrator
+
+        with st.spinner("Running ML, Policy, RAG, and Checker specialists…"):
+            records, backend = load_evidence_index(str(CORPUS_DIR))
+            generator = load_generator()
+            upcoming_raw = read_csv(UPCOMING_URI)
+            result = run_orchestrator(
+                selected_id,
+                upcoming_df=upcoming_raw,
+                scores_df=scores_df,
+                records=records,
+                backend=backend,
+                generator=generator,
+                threshold=threshold_val,
+            )
+            if store is not None:
+                store.record_agent_run(result)
+                mapped = (
+                    "GO"
+                    if result.verdict == "recommend_deploy"
+                    else ("NO_GO" if result.verdict == "recommend_block" else "HUMAN_APPROVAL_NEEDED")
+                )
+                store.write_deployment_status(
+                    result.deployment_id,
+                    mapped,  # type: ignore[arg-type]
+                    ml_score=result.ml.probability,
+                    run_id=result.run_id,
+                )
+            st.session_state[assess_key] = result
+            st.session_state.pop(brief_key, None)
+
+    result = st.session_state.get(assess_key)
+    if result is None:
+        return
+
+    v_color, v_label = AGENT_VERDICT_STYLE.get(result.verdict, (INK_MUTED, result.verdict.upper()))
+    reasons_html = "<br>".join(html.escape(r) for r in result.verdict_reasons)
+    st.markdown(
+        one_line_html(
+            [
+                f'<div class="fa-panel" style="border-left:4px solid {v_color};">',
+                '<div class="fa-panel-label">Deterministic Advisory Verdict</div>',
+                f'<div class="fa-readout-value" style="font-size:22px; color:{v_color};">{v_label}</div>',
+                f'<div class="fa-field" style="margin-top:8px;">{reasons_html}</div>',
+                (
+                    f'<div class="fa-field"><b>Run ID</b> <code>{html.escape(result.run_id)}</code> '
+                    f'<b>Prompt</b> <code>{html.escape(result.prompt_version)}</code></div>'
+                ),
+                "</div>",
+            ]
+        ),
+        unsafe_allow_html=True,
+    )
+
+    c_ml, c_pol = st.columns(2)
+    with c_ml:
+        unseen_txt = (
+            ", ".join(f"{k}={v}" for k, v in sorted(result.ml.unseen_categories.items())) or "none"
+        )
+        st.markdown(
+            one_line_html(
+                [
+                    '<div class="fa-panel"><div class="fa-panel-label">ML Specialist</div>',
+                    f'<div class="fa-field"><b>Prediction</b> <code>{html.escape(result.ml.prediction)}</code> ({html.escape(result.ml.risk_band)})</div>',
+                    f'<div class="fa-field"><b>Probability</b> <code>{result.ml.probability:.4f}</code></div>',
+                    f'<div class="fa-field"><b>Unseen categories</b> {html.escape(unseen_txt)}</div>',
+                    "</div>",
+                ]
+            ),
+            unsafe_allow_html=True,
+        )
+    with c_pol:
+        pol_lines = [
+            f"{m.doc_id} [{m.severity}]: {m.verbatim_text[:220]}"
+            for m in result.policy.matches
+        ]
+        pol_body = "<br>".join(html.escape(line) for line in pol_lines) or "No scoped policies matched."
+        st.markdown(
+            one_line_html(
+                [
+                    '<div class="fa-panel"><div class="fa-panel-label">Policy Specialist (Verbatim)</div>',
+                    f'<div class="fa-field">{pol_body}</div>',
+                    "</div>",
+                ]
+            ),
+            unsafe_allow_html=True,
+        )
+
+    c_rag, c_chk = st.columns(2)
+    with c_rag:
+        st.markdown(
+            one_line_html(
+                [
+                    '<div class="fa-panel"><div class="fa-panel-label">RAG Specialist</div>',
+                    f'<div class="fa-field"><b>Verdict</b> <code>{html.escape(result.rag.verdict)}</code></div>',
+                    f'<div class="fa-field"><b>Matched</b> {result.rag.matched_chunks} chunk(s) across {result.rag.distinct_docs} doc(s) (refinement hops: {result.rag.refinement_hops})</div>',
+                    f'<div class="fa-field"><b>External provenance</b> {result.rag.has_external_provenance}</div>',
+                    "</div>",
+                ]
+            ),
+            unsafe_allow_html=True,
+        )
+    with c_chk:
+        agree_val = result.checker.agree
+        agree_pill = _pill(
+            "Agreement: N/A" if agree_val is None else ("Agreement: Yes" if agree_val else "Agreement: Conflict"),
+            INK_MUTED if agree_val is None else (GREEN if agree_val else RED),
+        )
+        st.markdown(
+            one_line_html(
+                [
+                    '<div class="fa-panel"><div class="fa-panel-label">Symmetric Checker</div>',
+                    '<div class="fa-field">'
+                    + _pill("ML Trusted" if result.checker.ml_trusted else "ML Untrusted", GREEN if result.checker.ml_trusted else AMBER)
+                    + _pill("RAG Trusted" if result.checker.rag_trusted else "RAG Untrusted", GREEN if result.checker.rag_trusted else AMBER)
+                    + agree_pill
+                    + "</div>",
+                    f'<div class="fa-field" style="margin-top:8px;">{html.escape(result.checker.agreement_reason)}</div>',
+                    "</div>",
+                ]
+            ),
+            unsafe_allow_html=True,
+        )
+
+    if result.summary:
+        st.info(result.summary)
+    elif result.summary_withheld:
+        st.warning(f"Orchestrator summary withheld: {result.summary_withheld}")
+
+    # Decision Briefing Agent activates EXCLUSIVELY on recommend_caution.
+    if result.verdict == "recommend_caution":
+        if st.button("Run Decision Briefing Agent", key=f"brief|{selected_id}"):
+            if store is None:
+                st.error("Configure FIRMAWARE_WORKFLOW_DB_URI to run the Decision Briefing Agent.")
+            else:
+                from firmaware.agents.briefing import (
+                    email_backend_from_env,
+                    guardrail_config_from_env,
+                    run_briefing_agent,
+                )
+                from firmaware.rag.generate import judge_from_env
+
+                writer = load_generator()
+                if writer is None:
+                    st.error("No writer generator configured in environment.")
+                else:
+                    critic = judge_from_env() or writer
+                    gcfg = guardrail_config_from_env()
+                    backend_sink = email_backend_from_env(use_simulated=not gcfg.actuation_enabled)
+                    with st.spinner("Drafting & auditing role-tailored briefings…"):
+                        st.session_state[brief_key] = run_briefing_agent(
+                            orchestrator_result=result,
+                            store=store,
+                            writer_generator=writer,
+                            critic_generator=critic,
+                            email_backend=backend_sink,
+                            guardrail_config=gcfg,
+                        )
+
+        briefing = st.session_state.get(brief_key)
+        if briefing is not None:
+            st.markdown(
+                f'<div class="fa-section">Decision Briefing Result — {html.escape(briefing.status)}</div>',
+                unsafe_allow_html=True,
+            )
+            if briefing.reason:
+                st.caption(briefing.reason)
+            for rec in briefing.recipients:
+                st.markdown(
+                    one_line_html(
+                        [
+                            '<div class="fa-panel">',
+                            f'<div class="fa-panel-label">{html.escape(rec.role)} · {html.escape(rec.email)}</div>',
+                            f'<div class="fa-field"><b>Outcome</b> <code>{html.escape(rec.outcome)}</code> · <b>Revisions</b> {rec.revision_count}</div>',
+                            f'<div class="fa-field"><b>Detail</b> {html.escape(str(rec.dispatch_detail or rec.last_critique_reason or "-"))}</div>',
+                            "</div>",
+                        ]
+                    ),
+                    unsafe_allow_html=True,
+                )
+
+
+def render_approval_queue_view(store, actor_id: str, deployment_ids: list[str]) -> None:
+    """Operator Approval Queue (Approve/Reject) and Post-Deployment Outcome Write-Back."""
+    st.markdown(
+        '<div class="fa-section">Human Approval Queue</div>',
+        unsafe_allow_html=True,
+    )
+    st.caption(f"Recording human decisions and outcomes as Entra principal `{actor_id}`.")
+
+    if store is None:
+        st.warning("Configure FIRMAWARE_WORKFLOW_DB_URI to manage approval requests and outcomes.")
+        return
+
+    open_requests = [
+        req
+        for req in store.list_approval_requests()
+        if req.get("status") in {"waiting", "manual_review"}
+    ]
+    if not open_requests:
+        st.info("No open approval requests (`waiting` or `manual_review`).")
+    else:
+        for req in open_requests:
+            req_id = int(req["request_id"])
+            status_val = str(req["status"])
+            st.markdown(
+                one_line_html(
+                    [
+                        '<div class="fa-panel">',
+                        f'<div class="fa-panel-label">Request #{req_id} · {html.escape(str(req["deployment_id"]))} · {html.escape(str(req["role"]))}</div>',
+                        f'<div class="fa-field"><b>Status</b> <code>{html.escape(status_val)}</code> · <b>Recipient</b> {html.escape(str(req["email"]))} · <b>Revisions</b> {req.get("revision_count", 0)}</div>',
+                        f'<div class="fa-field"><b>Subject</b> {html.escape(str(req.get("briefing_subject") or "(manual review)"))}</div>',
+                        f'<div class="fa-field">{html.escape(str(req.get("briefing_body") or req.get("last_critique_reason") or ""))}</div>',
+                        "</div>",
+                    ]
+                ),
+                unsafe_allow_html=True,
+            )
+            notes = st.text_input("Decision notes", key=f"decision-notes|{req_id}")
+            b_approve, b_reject = st.columns(2)
+            with b_approve:
+                if st.button(f"Approve #{req_id}", key=f"approve|{req_id}"):
+                    _, label = store.record_decision(
+                        req_id, decision="approved", actor_id=actor_id, notes=notes or None
+                    )
+                    st.success(f"Recorded APPROVED ({label}) by {actor_id}")
+                    st.rerun()
+            with b_reject:
+                if st.button(f"Reject #{req_id}", key=f"reject|{req_id}"):
+                    _, label = store.record_decision(
+                        req_id, decision="rejected", actor_id=actor_id, notes=notes or None
+                    )
+                    st.warning(f"Recorded REJECTED ({label}) by {actor_id}")
+                    st.rerun()
+
+    st.markdown(
+        '<div class="fa-section">Record Post-Deployment Outcome</div>',
+        unsafe_allow_html=True,
+    )
+    with st.form("record-outcome-form"):
+        oc1, oc2 = st.columns(2)
+        with oc1:
+            dep_choice = st.selectbox("Deployment ID", options=deployment_ids or ["UPC_00055"])
+            actual_outcome = st.selectbox(
+                "Actual outcome", options=["SUCCESS", "DEGRADED", "ROLLBACK", "FAILED"]
+            )
+        with oc2:
+            ttf_hours = st.number_input("Time to failure (hours, 0 if N/A)", min_value=0.0, value=0.0)
+            rollback_req = st.checkbox("Rollback required", value=False)
+        outcome_notes = st.text_input("Outcome notes")
+        submitted = st.form_submit_button("Record Outcome")
+        if submitted:
+            oid = store.record_outcome(
+                deployment_id=dep_choice,
+                actual_outcome=actual_outcome,
+                recorded_by=actor_id,
+                time_to_failure_hours=ttf_hours if ttf_hours > 0 else None,
+                rollback_required=rollback_req,
+                notes=outcome_notes or None,
+            )
+            st.success(f"Recorded outcome #{oid}: {dep_choice} -> {actual_outcome} (by {actor_id})")
+
+
 try:
     score_runs = load_score_runs(SCORES_URI)
 except Exception as error:  # noqa: BLE001 - surfaced verbatim to the operator
@@ -873,11 +1298,20 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+workflow_mode, workflow_actor, workflow_warning = resolve_workflow_posture()
+workflow_store = resolve_workflow_store(workflow_mode)
+
+if workflow_warning:
+    st.warning(workflow_warning)
+
 st.sidebar.markdown("**Source**")
 st.sidebar.code(selected_run, language=None)
 st.sidebar.caption(
     "Read-only view. Scores are produced by the batch pipeline; this page never "
     "trains or re-scores."
+    if workflow_mode == "readonly"
+    else f"Operator workflow mode active (Entra principal: {workflow_actor}). "
+    "Batch scores remain read-only; human approvals and outcomes write to the workflow store."
 )
 # Name the backing store rather than just "cloud": when a page is showing a
 # GO/NO_GO decision, which store it came from is part of reading it correctly.
@@ -888,16 +1322,27 @@ elif is_gcs_uri(selected_run):
 elif str(DEMO_DIR) in str(selected_run):
     st.sidebar.caption("Sample run bundled with the checkout, not a live score.")
 
+view_options = ["Deployment Inspector", "Fleet Overview"]
+if workflow_mode == "operator":
+    view_options.append("Approval Queue")
+
 view = st.radio(
     "View",
-    options=["Deployment Inspector", "Fleet Overview"],
+    options=view_options,
     horizontal=True,
     label_visibility="collapsed",
 )
 
 st.markdown("<br>", unsafe_allow_html=True)
 
-if view == "Fleet Overview":
+if view == "Approval Queue" and workflow_mode == "operator" and workflow_actor:
+    render_approval_queue_view(
+        workflow_store,
+        workflow_actor,
+        sorted(df["deployment_id"].astype(str).tolist()),
+    )
+
+elif view == "Fleet Overview":
     total = len(df)
     go_count = int((df["risk_prediction"] == "GO").sum())
     nogo_count = int((df["risk_prediction"] == "NO_GO").sum())
@@ -1170,3 +1615,16 @@ else:
 
     if rag_available():
         render_evidence_section(selected_id, row, f"{selected_run}|{scored_at}")
+
+    if workflow_store is not None:
+        render_workflow_readonly_section(selected_id, workflow_store)
+
+    if workflow_mode == "operator" and workflow_actor:
+        render_operator_workflow_section(
+            selected_id=selected_id,
+            scores_df=scores,
+            threshold_val=threshold,
+            run_key=f"{selected_run}|{scored_at}",
+            store=workflow_store,
+            actor_id=workflow_actor,
+        )

@@ -594,6 +594,291 @@ class AppTests(unittest.TestCase):
             }
             self.assertEqual(before, after)
 
+    def _seed_workflow_db(self, db_path: Path, deployment_id: str = "deployment-0001") -> tuple[str, int]:
+        from firmaware.agents.contracts import (
+            CheckerAssessment,
+            MLAssessment,
+            OrchestratorResult,
+            PolicyAssessment,
+            RAGAssessment,
+            StepTrace,
+        )
+        from firmaware.agents.store import SQLiteStore
+
+        store = SQLiteStore(db_path)
+        ml = MLAssessment(
+            deployment_id=deployment_id,
+            site_id="SITE_001",
+            vendor_name="Moxa",
+            device_type="EdgeAI-Node",
+            site_criticality="HIGH",
+            prediction="GO",
+            risk_band="MEDIUM",
+            probability=0.3759,
+            threshold=0.40,
+            model_run="run-under-test",
+            unseen_categories={"vendor_name": "Moxa"},
+            active_flags=["high_criticality_site"],
+            context_block=f"Deployment: {deployment_id}\nVendor: Moxa",
+        )
+        res = OrchestratorResult(
+            run_id="run-ui-001",
+            deployment_id=deployment_id,
+            prompt_version="deadbeef1234",
+            index_version="local",
+            verdict="recommend_caution",
+            verdict_reasons=["ML untrusted", "RAG untrusted"],
+            ml=ml,
+            policy=PolicyAssessment(deployment_id, "HIGH", [], False, False, []),
+            rag=RAGAssessment(
+                deployment_id=deployment_id,
+                verdict="insufficient_evidence",
+                reasons=["no Moxa evidence in the corpus"],
+                matched_chunks=0,
+                distinct_docs=0,
+                mean_score=None,
+                grounded_flags=[],
+                queries_run=["q"],
+                refinement_hops=0,
+                evidence_hits=[],
+                all_routes={"evidence": []},
+            ),
+            checker=CheckerAssessment(
+                deployment_id=deployment_id,
+                ml_trusted=False,
+                ml_trust_reasons=["ML saw unseen vendor_name='Moxa'"],
+                rag_trusted=False,
+                rag_trust_reasons=["no Moxa evidence in the corpus"],
+                agree=None,
+                agreement_reason="Skipped because RAG is untrusted.",
+                independent_corroboration=False,
+            ),
+            traces=[StepTrace("ml_specialist", "ok", 5)],
+        )
+        store.record_agent_run(res)
+        store.write_deployment_status(deployment_id, "HUMAN_APPROVAL_NEEDED", 0.3759, res.run_id)
+        rec = store.upsert_recipient("SITE_001", "security_lead", "sec@contoso.com")
+        req_id, _ = store.create_approval_request(
+            deployment_id=deployment_id,
+            run_id=res.run_id,
+            recipient_id=rec.recipient_id,
+            status="waiting",
+            briefing_subject=f"Review {deployment_id}",
+            briefing_body=f"Deployment {deployment_id} needs review.",
+            briefing_sent_at="2026-12-25T10:00:00Z",
+        )
+        store.record_outcome(deployment_id, "ROLLBACK", "seed@contoso.com", notes="Initial test")
+        return f"sqlite:///{db_path.as_posix()}", req_id
+
+    def test_readonly_mode_shows_persisted_status_with_zero_write_controls(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            environment = build_fixture(root)
+            db_uri, _ = self._seed_workflow_db(root / "workflow.db")
+            environment.update(
+                {
+                    "FIRMAWARE_WORKFLOW_MODE": "readonly",
+                    "FIRMAWARE_WORKFLOW_DB_URI": db_uri,
+                    "FIRMAWARE_CORPUS_DIR": str(root / "no-corpus"),
+                }
+            )
+            page = self.start(environment)
+            self.assertEqual(page.exception, [])
+            self.assertNotIn("Approval Queue", page.radio[0].options)
+
+            self.picker(page, "Select a deployment").set_value("deployment-0001").run()
+            self.assertEqual(page.exception, [])
+            rendered = "\n".join(str(b.value) for b in page.markdown)
+            self.assertIn("Agentic Workflow Status (Read-Only)", rendered)
+            self.assertIn("HUMAN_APPROVAL_NEEDED", rendered)
+            self.assertIn("RECOMMEND CAUTION", rendered)
+            self.assertIn("ROLLBACK", rendered)
+            # Zero operator write buttons in readonly mode
+            labels = [b.label for b in page.button]
+            self.assertEqual(labels, [])
+
+    def test_operator_mode_without_entra_headers_fails_closed_to_readonly(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            environment = build_fixture(root)
+            db_uri, _ = self._seed_workflow_db(root / "workflow.db")
+            environment.update(
+                {
+                    "FIRMAWARE_WORKFLOW_MODE": "operator",
+                    "FIRMAWARE_WORKFLOW_DB_URI": db_uri,
+                    "FIRMAWARE_CORPUS_DIR": str(root / "no-corpus"),
+                }
+            )
+            with patch("streamlit.context") as mock_ctx:
+                mock_ctx.headers = {}
+                page = self.start(environment)
+                self.assertEqual(page.exception, [])
+                self.assertTrue(
+                    any("Downgraded to read-only mode" in w.value for w in page.warning)
+                )
+                self.assertNotIn("Approval Queue", page.radio[0].options)
+                self.picker(page, "Select a deployment").set_value("deployment-0001").run()
+                self.assertEqual([b.label for b in page.button], [])
+
+    def test_authenticated_operator_briefing_button_appears_only_on_caution(self) -> None:
+        from firmaware.agents.contracts import (
+            CheckerAssessment,
+            MLAssessment,
+            OrchestratorResult,
+            PolicyAssessment,
+            RAGAssessment,
+            StepTrace,
+        )
+
+        def _make_orch(verdict: str) -> OrchestratorResult:
+            ml = MLAssessment(
+                deployment_id="deployment-0001",
+                site_id="SITE_001",
+                vendor_name="Siemens",
+                device_type="PLC",
+                site_criticality="LOW",
+                prediction="GO",
+                risk_band="LOW",
+                probability=0.05,
+                threshold=0.40,
+                model_run="run-under-test",
+                unseen_categories={},
+                active_flags=[],
+                context_block="Deployment: deployment-0001\nVendor: Siemens",
+            )
+            return OrchestratorResult(
+                run_id=f"run-{verdict}",
+                deployment_id="deployment-0001",
+                prompt_version="deadbeef1234",
+                index_version="local",
+                verdict=verdict,  # type: ignore[arg-type]
+                verdict_reasons=[f"reason for {verdict}"],
+                ml=ml,
+                policy=PolicyAssessment("deployment-0001", "LOW", [], False, False, []),
+                rag=RAGAssessment(
+                    deployment_id="deployment-0001",
+                    verdict="no_flag_evidence",
+                    reasons=[],
+                    matched_chunks=0,
+                    distinct_docs=0,
+                    mean_score=None,
+                    grounded_flags=[],
+                    queries_run=["q"],
+                    refinement_hops=0,
+                    evidence_hits=[],
+                    all_routes={"evidence": []},
+                ),
+                checker=CheckerAssessment(
+                    deployment_id="deployment-0001",
+                    ml_trusted=verdict == "recommend_deploy",
+                    ml_trust_reasons=[],
+                    rag_trusted=verdict == "recommend_deploy",
+                    rag_trust_reasons=[],
+                    agree=None,
+                    agreement_reason="Checked.",
+                    independent_corroboration=False,
+                ),
+                traces=[StepTrace("ml_specialist", "ok", 2)],
+            )
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "manifest.json").write_text("{}", encoding="utf-8")
+            environment = build_fixture(root)
+            db_uri = f"sqlite:///{(root / 'op.db').as_posix()}"
+            environment.update(
+                {
+                    "FIRMAWARE_WORKFLOW_MODE": "operator",
+                    "FIRMAWARE_WORKFLOW_DB_URI": db_uri,
+                    "FIRMAWARE_UPCOMING_URI": str(root / "upcoming_deployments.csv"),
+                    "FIRMAWARE_CORPUS_DIR": str(root),
+                    "FIRMAWARE_SEARCH_ENDPOINT": "https://example.invalid",
+                    "FIRMAWARE_FOUNDRY_ENDPOINT": "https://example.invalid",
+                    "FIRMAWARE_FOUNDRY_EMBEDDING_DEPLOYMENT": "test",
+                }
+            )
+            for verdict, expect_brief_button in (
+                ("recommend_deploy", False),
+                ("recommend_caution", True),
+            ):
+                with (
+                    self.subTest(verdict=verdict),
+                    patch("streamlit.context") as mock_ctx,
+                    patch(
+                        "importlib.util.find_spec",
+                        side_effect=lambda name, *args, **kwargs: (
+                            object() if name == "azure.identity" else find_spec(name, *args, **kwargs)
+                        ),
+                    ),
+                    patch("firmaware.rag.corpus.load_manifest", return_value={"documents": []}),
+                    patch("firmaware.rag.azure_search.backend_from_env", return_value=object()),
+                    patch("firmaware.rag.generate.generator_from_env", return_value=None),
+                    patch(
+                        "firmaware.agents.orchestrator.run_orchestrator",
+                        return_value=_make_orch(verdict),
+                    ),
+                ):
+                    mock_ctx.headers = {"X-MS-CLIENT-PRINCIPAL-NAME": "operator@contoso.com"}
+                    page = self.start(environment)
+                    self.picker(page, "Select a deployment").set_value("deployment-0001").run()
+                    next(
+                        b for b in page.button if b.label == "Run Cross-Checker Assessment"
+                    ).click().run()
+                    self.assertEqual(page.exception, [])
+                    has_brief = any(
+                        b.label == "Run Decision Briefing Agent" for b in page.button
+                    )
+                    self.assertEqual(has_brief, expect_brief_button)
+
+    def test_authenticated_operator_approval_queue_and_outcome_write_back(self) -> None:
+        from firmaware.agents.store import SQLiteStore
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            environment = build_fixture(root)
+            db_path = root / "workflow.db"
+            db_uri, req_id = self._seed_workflow_db(db_path)
+            environment.update(
+                {
+                    "FIRMAWARE_WORKFLOW_MODE": "operator",
+                    "FIRMAWARE_WORKFLOW_DB_URI": db_uri,
+                    "FIRMAWARE_CORPUS_DIR": str(root / "no-corpus"),
+                }
+            )
+            with patch("streamlit.context") as mock_ctx:
+                mock_ctx.headers = {"X-MS-CLIENT-PRINCIPAL-NAME": "alice@contoso.com"}
+                page = self.start(environment)
+                self.assertIn("Approval Queue", page.radio[0].options)
+                page.radio[0].set_value("Approval Queue").run()
+                self.assertEqual(page.exception, [])
+
+                # Approve open request #1 as alice@contoso.com
+                next(b for b in page.button if b.label == f"Approve #{req_id}").click().run()
+                self.assertEqual(page.exception, [])
+
+                store = SQLiteStore(db_path)
+                reqs = store.list_approval_requests(deployment_id="deployment-0001")
+                self.assertEqual(reqs[0]["status"], "approved")
+                self.assertEqual(store.get_latest_status("deployment-0001")["status"], "APPROVED")
+
+                # Record a post-deployment outcome via the form
+                next(
+                    s for s in page.selectbox if s.label == "Actual outcome"
+                ).set_value("FAILED").run()
+                next(
+                    b for b in page.button if b.label == "Record Outcome"
+                ).click().run()
+                self.assertEqual(page.exception, [])
+
+                outcomes = store.get_outcomes("deployment-0000") + store.get_outcomes("deployment-0001")
+                self.assertTrue(
+                    any(
+                        o["actual_outcome"] == "FAILED"
+                        and o["recorded_by"] == "alice@contoso.com"
+                        for o in outcomes
+                    )
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
