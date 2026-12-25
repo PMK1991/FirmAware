@@ -7,8 +7,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from importlib.util import find_spec
 from pathlib import Path
 from unittest import mock
+
+HAS_LANGGRAPH = find_spec("langgraph") is not None
 
 import pandas as pd
 
@@ -411,6 +414,7 @@ class AgentEvaluationHarnessTests(unittest.TestCase):
         self.assertEqual(report["rates"]["out_of_corpus_refusal_ok"], 1.0)
         self.assertIsNone(report["critic_benchmark"])
 
+    @unittest.skipUnless(HAS_LANGGRAPH, "langgraph optional extra not installed")
     def test_live_eval_with_strict_critic_passes_and_briefs_caution_probe(self) -> None:
         upcoming, scores = _make_upcoming_and_scores()
         report = evaluate_agents(
@@ -433,6 +437,7 @@ class AgentEvaluationHarnessTests(unittest.TestCase):
         )
         self.assertEqual([r["outcome"] for r in ooc_briefing["recipients"]], ["sent", "sent"])
 
+    @unittest.skipUnless(HAS_LANGGRAPH, "langgraph optional extra not installed")
     def test_rubber_stamp_critic_fails_critic_flaw_recall_gate(self) -> None:
         cb = evaluate_critic_benchmark(_RubberStampCritic())
         self.assertEqual(cb["critic_flaw_recall"], 0.0)

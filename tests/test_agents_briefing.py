@@ -8,8 +8,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from importlib.util import find_spec
 from pathlib import Path
 from unittest import mock
+
+HAS_LANGGRAPH = find_spec("langgraph") is not None
 
 from firmaware.agents.__main__ import main as agents_cli
 from firmaware.agents.briefing.critique import deterministic_briefing_checks
@@ -152,6 +155,7 @@ class BriefingLazyImportTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr or completed.stdout)
 
 
+@unittest.skipUnless(HAS_LANGGRAPH, "langgraph optional extra not installed")
 class BriefingWorkflowTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
