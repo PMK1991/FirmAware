@@ -112,6 +112,12 @@ dev = [
 rag = [
   "pdfplumber==0.11.10",
 ]
+# The cyclic Decision Briefing Agent uses LangGraph's StateGraph; the linear
+# Assessment Orchestrator stays plain Python. Isolated in its own extra so the
+# public `app` image and AML `train` image never carry graph-orchestration deps.
+agents = [
+  "langgraph>=1.0,<2",
+]
 notebooks = [
   "ipykernel>=6.29,<7",
   "jupyterlab>=4.3,<5",

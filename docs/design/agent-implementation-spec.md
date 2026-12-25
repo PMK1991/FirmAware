@@ -188,7 +188,7 @@ Validator, never a third opinion. Reads only `MLAssessment` and `RAGAssessment` 
 Activates **only** when `orchestrator_result.verdict == "recommend_caution"`. For `recommend_deploy` and `recommend_block`, writes `GO` / `NO_GO` to `deployment_status_log` and exits immediately with status `"skipped"`.
 
 ### 5.1 LangGraph State Machine (`briefing/graph.py`)
-- `langgraph` is imported lazily inside `build_briefing_graph()` (declared in `pyproject.toml` under `[project.optional-dependencies] agents = ["langgraph>=0.4,<1"]`).
+- `langgraph` is imported lazily inside `build_briefing_graph()` (declared in `pyproject.toml` under `[project.optional-dependencies] agents = ["langgraph>=1.0,<2"]`).
 - Runs once per recipient returned by `store.get_recipients(site_id, "recommend_caution")` (roles: `security_lead`, `site_manager`).
 - **State (`BriefingState` TypedDict):**
   - Inputs: `orchestrator_result`, `role`, `recipient_email`, `recipient_id`, `max_revisions` (default `2`)

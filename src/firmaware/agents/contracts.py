@@ -11,6 +11,14 @@ Prediction = Literal["GO", "NO_GO"]
 RiskBand = Literal["LOW", "MEDIUM", "HIGH"]
 PolicySeverity = Literal["hard_block", "human_approval", "advisory"]
 Verdict = Literal["recommend_block", "recommend_caution", "recommend_deploy"]
+RecipientRole = Literal["security_lead", "site_manager"]
+ApprovalStatus = Literal[
+    "waiting", "manual_review", "guardrail_blocked", "approved", "rejected"
+]
+DeploymentStatus = Literal[
+    "GO", "NO_GO", "HUMAN_APPROVAL_NEEDED", "MANUAL_REVIEW", "APPROVED", "REJECTED"
+]
+DecisionValue = Literal["approved", "rejected"]
 
 
 class OrchestratorError(RuntimeError):
@@ -123,6 +131,65 @@ class OrchestratorResult:
     summary_generated_by: str | None = None
     summary_withheld: str | None = None
     traces: list[StepTrace] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class Recipient:
+    recipient_id: int
+    site_id: str
+    approval_type: str
+    role: RecipientRole
+    email: str
+    tracking_label: str | None = None
+
+
+@dataclass(frozen=True)
+class PrioritizedEvidence:
+    ranked_points: list[str]
+    gap_note: str
+
+
+@dataclass(frozen=True)
+class BriefingDraft:
+    subject: str
+    body: str
+
+
+@dataclass(frozen=True)
+class CritiqueVerdict:
+    passed: bool
+    reason: str
+    checked_by: str
+
+
+@dataclass(frozen=True)
+class RecipientBriefingResult:
+    recipient_id: int
+    role: RecipientRole
+    email: str
+    outcome: Literal["sent", "manual_review", "guardrail_blocked", "duplicate_skipped", "error"]
+    request_id: int | None
+    tracking_label: str | None
+    revision_count: int
+    draft: BriefingDraft | None = None
+    last_critique_reason: str | None = None
+    dispatch_detail: str | None = None
+    history: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class BriefingRunResult:
+    deployment_id: str
+    run_id: str
+    site_id: str | None
+    verdict: Verdict
+    status: Literal["complete", "skipped", "no_recipients", "error"]
+    status_tracking_label: str | None = None
+    recipients: list[RecipientBriefingResult] = field(default_factory=list)
+    reason: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
