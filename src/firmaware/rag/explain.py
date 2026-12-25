@@ -15,7 +15,13 @@ import pandas as pd
 
 from ..features import _major
 from .gate import DEFAULT_GATE, Assessment, GateConfig, assess
-from .generate import SYSTEM_PROMPT, Generator, grounding_checks, user_message
+from .generate import (
+    SYSTEM_PROMPT,
+    Generator,
+    grounding_checks,
+    user_message,
+    withhold_reasons,
+)
 from .retrieval import Hit, SearchBackend, retrieve
 
 NO_FLAG_INSTRUCTION = (
@@ -35,6 +41,8 @@ class Explanation:
     generated_by: str | None = None
     error: str | None = None
     checks: dict = field(default_factory=dict)
+    withheld: str | None = None
+    rejected_text: str | None = None
 
     @property
     def evidence(self) -> list[Hit]:
@@ -46,16 +54,15 @@ class Explanation:
                     hits.append(hit)
         return hits
 
+    @property
+    def writer_evidence(self) -> list[Hit]:
+        # A rule chunk includes its exceptions; show it verbatim instead of asking the writer
+        # to choose or rephrase the binding part.
+        return [hit for hit in self.evidence if hit.route != "policy"]
+
 
 def context_block(row: pd.Series, flags: list[str]) -> str:
-    """The deployment as the writer may describe it.
-
-    Every figure the evidence reasons about has its counterpart here. The first
-    generation eval found the writer comparing deployments with historical
-    averages ("exceeds the historical 2.37") while this block omitted the
-    deployment's own jump magnitude and maintenance window, so it inferred them
-    and the comparisons could not be checked.
-    """
+    """Render deployment facts for the operator and the writer from the same input."""
 
     def value(column: str) -> object:
         item = row.get(column)
@@ -85,7 +92,7 @@ def context_block(row: pd.Series, flags: list[str]) -> str:
         # Labelled for the same reason as the magnitude: the writer restated
         # the bare "Max CVSS" as "the average CVSS score for this deployment",
         # because the evidence it was comparing with reports averages.
-        f"Max CVSS: {row['max_cvss_score']} (the highest among its CVEs, not an average)",
+        f"Max CVSS: {value('max_cvss_score')} (the highest among its CVEs, not an average)",
         f"Past failures on this device: {value('past_failure_count')}",
     ]
     probability = row.get("risk_probability")
@@ -124,7 +131,8 @@ def explain(
     if generator is None:
         return result
 
-    message = user_message(result.context, result.evidence)
+    writer_evidence = result.writer_evidence
+    message = user_message(result.context, writer_evidence)
     if assessment.verdict == "no_flag_evidence":
         # Half the batch lands here: a score the evidence cannot account for,
         # sent to a prompt that asks why the deployment is risky. Without this,
@@ -136,10 +144,15 @@ def explain(
         # that rendered it as one would present an error as the analyst's words.
         result.error = f"{generator.name}: {generation.stop_reason}"
         return result
-    result.generated_by = generator.name
-    result.text = generation.text
     result.checks = grounding_checks(
-        generation.text, result.evidence, result.context, flags,
+        generation.text, writer_evidence, result.context, flags,
         require_citation=assessment.verdict != "no_flag_evidence",
     )
+    reasons = withhold_reasons(generation.text, result.checks)
+    if reasons:
+        result.withheld = "; ".join(reasons)
+        result.rejected_text = generation.text
+        return result
+    result.generated_by = generator.name
+    result.text = generation.text
     return result

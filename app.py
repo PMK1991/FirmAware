@@ -632,7 +632,7 @@ def render_evidence_section(selected_id: str, row: pd.Series, run_key: str) -> N
     for column in ("risk_probability", "risk_prediction", "risk_band"):
         query_row[column] = row.get(column)
     generator = load_generator()
-    key = f"evidence|{run_key}|{selected_id}"
+    key = f"verified-evidence|{run_key}|{selected_id}"
 
     if st.button("Explain with historical evidence", type="primary", key=f"explain|{selected_id}"):
         with st.spinner("Searching the historical evidence…"):
@@ -676,37 +676,20 @@ def render_evidence_section(selected_id: str, row: pd.Series, run_key: str) -> N
         "from the Risk Flag Panel above on repeat failures (≥ 3), network stress "
         "(≥ 0.65) and major version jumps (upgrades only)."
     )
+    with st.expander("Deployment facts (not historical evidence)", expanded=True):
+        st.text(result.context)
 
-    if result.generated_by:
+    if result.withheld:
+        st.warning(f"Generated explanation withheld: {result.withheld}. "
+                   "The retrieved evidence is shown below.")
+    elif result.generated_by:
         st.markdown(
             '<div class="fa-section">Risk Explanation — '
             f"{html.escape(result.generated_by)}</div>",
             unsafe_allow_html=True,
         )
-        from firmaware.rag.generate import mark_misattributed, mark_unretrieved
-
-        checks = result.checks
-        unretrieved = checks.get("unretrieved_citations", []) if checks else []
         with st.container(border=True):
-            st.markdown(
-                mark_unretrieved(mark_misattributed(result.text, checks or {}), unretrieved)
-            )
-        if unretrieved:
-            st.warning(
-                f"This explanation cites {', '.join(unretrieved)}, which "
-                f"{'was' if len(unretrieved) == 1 else 'were'} not retrieved for this "
-                "deployment. The sentences citing "
-                f"{'it are' if len(unretrieved) == 1 else 'them are'} not backed by "
-                "the evidence below."
-            )
-        elif checks and not checks["citations_ok"]:
-            st.warning("This explanation cites none of the evidence below.")
-        if checks:
-            st.caption(
-                f"Grounding checks: citations {'✓' if checks['citations_ok'] else '✗'} · "
-                f"numbers {'✓' if checks['numbers_ok'] else '✗ ' + str(checks['stray_numbers'])} · "
-                f"flags {'✓' if checks['flags_ok'] else '✗ ' + str(checks['borrowed_flags'])}"
-            )
+            st.markdown(result.text)
     elif result.error:
         st.error(f"The explanation could not be generated. {result.error}")
     elif result.text:
@@ -718,11 +701,13 @@ def render_evidence_section(selected_id: str, row: pd.Series, run_key: str) -> N
         if not hits:
             continue
         route_label, route_color = ROUTE_STYLE[route]
+        if route == "policy":
+            route_label += " (verbatim)"
         st.markdown(f'<div class="fa-section">{route_label}</div>', unsafe_allow_html=True)
         for hit in hits:
             chunk = hit.chunk
             text = chunk["text"]
-            excerpt = text[:600] + ("…" if len(text) > 600 else "")
+            excerpt = text if route == "policy" or len(text) <= 600 else text[:600] + "…"
             score = f"{hit.score:.0%} match" if route in {"evidence", "transition", "cross_vendor"} else "lookup"
             st.markdown(
                 one_line_html(

@@ -619,6 +619,12 @@ version-transition summaries, rollback runbooks, policy and risk matrices. It
 gates the result, shows the verdict and evidence cards, and writes a grounded
 explanation from an open model on Azure AI Foundry (Llama-3.3-70B-Instruct, called keylessly with your `az login`) when `FIRMAWARE_FOUNDRY_ENDPOINT` and `FIRMAWARE_FOUNDRY_DEPLOYMENT` are set in a gitignored `.env`; Claude is the fallback when only `ANTHROPIC_API_KEY` is set. The Foundry path needs the `azure` extra for `azure-identity`.
 
+The page and RAG CLI display deployment facts separately from generated prose
+and show retrieved policy chunks verbatim, including exceptions. The prose
+uses only retrieved non-policy citations and contains no standalone numbers
+or requirements. If validation fails, only the facts and retrieved evidence
+are shown; `eval-generation` still counts the withheld response as a failure.
+
 An out-of-corpus vendor is refused rather than explained from other vendors'
 documents. The hosted pages install only the `app` extra and ship no corpus, so
 they render without the section. Locally, `predict` appends every run to one

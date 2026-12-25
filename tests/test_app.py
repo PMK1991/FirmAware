@@ -6,12 +6,16 @@ import re
 import tempfile
 import unittest
 from contextlib import chdir
+from importlib.util import find_spec
 from pathlib import Path
 from unittest.mock import patch
 
 import pandas as pd
 
 from firmaware.features import derive_features
+from firmaware.rag.explain import Explanation
+from firmaware.rag.gate import Assessment
+from firmaware.rag.retrieval import Hit
 from firmaware.schema import validate
 from tests.test_schema import make_training_frame
 
@@ -206,6 +210,46 @@ class AppTests(unittest.TestCase):
             rendered = " ".join(str(block.value) for block in page.markdown)
             self.assertNotIn("Historical Evidence", rendered)
             self.assertEqual([b for b in page.button if "evidence" in b.label.lower()], [])
+
+    def test_withheld_prose_leaves_trusted_facts_and_complete_policy_visible(self) -> None:
+        exception = "Exception: the site operator can authorize deferral."
+        policy = "Review the maintenance record before deployment.\n" * 15 + exception
+        hit = Hit({"doc_id": "FG-DOC-008", "document_type": "Policy", "chunk_kind": "rule",
+                   "text": policy}, 1.0, "policy")
+        result = Explanation(
+            "deployment-0001", Assessment("concern_found"), {"policy": [hit]},
+            "Max CVSS: 9.6 (the highest among its CVEs, not an average)",
+            withheld="used policy or obligation language outside a retrieved policy quote",
+            rejected_text="Invented senior-engineer sign-off.",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            corpus = Path(directory)
+            (corpus / "manifest.json").write_text("{}", encoding="utf-8")
+            environment = build_fixture(corpus)
+            environment.update({
+                "FIRMAWARE_UPCOMING_URI": str(corpus / "upcoming_deployments.csv"),
+                "FIRMAWARE_CORPUS_DIR": str(corpus),
+                "FIRMAWARE_SEARCH_ENDPOINT": "https://example.invalid",
+                "FIRMAWARE_FOUNDRY_ENDPOINT": "https://example.invalid",
+                "FIRMAWARE_FOUNDRY_EMBEDDING_DEPLOYMENT": "test",
+            })
+            with (
+                patch("importlib.util.find_spec", side_effect=lambda name, *args, **kwargs:
+                      object() if name == "azure.identity" else find_spec(name, *args, **kwargs)),
+                patch("firmaware.rag.corpus.load_manifest", return_value={"documents": []}),
+                patch("firmaware.rag.azure_search.backend_from_env", return_value=object()),
+                patch("firmaware.rag.generate.generator_from_env", return_value=None),
+                patch("firmaware.rag.explain.explain", return_value=result),
+            ):
+                page = self.start(environment)
+                self.picker(page, "Select a deployment").set_value("deployment-0001").run()
+                next(button for button in page.button if "historical evidence" in button.label).click().run()
+                self.assertEqual(page.exception, [])
+                self.assertTrue(any("explanation withheld" in warning.value for warning in page.warning))
+                self.assertTrue(any("Max CVSS: 9.6" in block.value for block in page.text))
+                rendered = "\n".join(block.value for block in page.markdown)
+                self.assertIn(exception, rendered)
+                self.assertNotIn(result.rejected_text, rendered)
 
     def test_both_views_render_every_scored_deployment(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
