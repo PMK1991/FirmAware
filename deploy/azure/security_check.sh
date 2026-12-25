@@ -235,6 +235,59 @@ else
   pass "all resources carry the six mandatory tags"
 fi
 
+echo "[8] workflow resources (SQL Entra-only, keyless ACS, kill switch)"
+sql_server="${AZURE_WORKFLOW_SQL_SERVER:-}"
+sql_db="${AZURE_WORKFLOW_SQL_DB:-firmaware-workflow}"
+if [[ -n "${sql_server}" ]]; then
+  sql_json="$(az sql server show -n "${sql_server}" -g "${rg}" -o json)"
+  read -r sql_aad_only sql_tls sql_pub <<<"$(python3 -c '
+import json, sys
+srv = json.load(sys.stdin)
+admin = srv.get("administrators") or {}
+print(
+    admin.get("azureADOnlyAuthentication"),
+    srv.get("minimalTlsVersion"),
+    srv.get("publicNetworkAccess"),
+)' <<<"${sql_json}")"
+  check "$([[ "${sql_aad_only}" == "True" ]] && echo true || echo false)" \
+    "Azure SQL enforces Entra-only authentication (no SQL passwords)" \
+    "Azure SQL azureADOnlyAuthentication is ${sql_aad_only} on ${sql_server}"
+  check "$([[ "${sql_tls}" == "1.2" ]] && echo true || echo false)" \
+    "Azure SQL minimum TLS 1.2" \
+    "Azure SQL minimalTlsVersion is ${sql_tls} on ${sql_server}"
+  if [[ "${network_isolation}" == "true" ]]; then
+    check "$([[ "${sql_pub}" == "Disabled" ]] && echo true || echo false)" \
+      "Azure SQL public network access disabled" \
+      "Azure SQL publicNetworkAccess is ${sql_pub} on ${sql_server}"
+  else
+    relaxed "Azure SQL public network access (dev profile without private endpoints)"
+    check "$([[ "${sql_aad_only}" == "True" ]] && echo true || echo false)" \
+      "compensating: Entra-only SQL authentication remains enforced" \
+      "Azure SQL public path open AND SQL auth enabled on ${sql_server}"
+  fi
+
+  sql_db_id="$(az sql db show -n "${sql_db}" -s "${sql_server}" -g "${rg}" --query id -o tsv)"
+  if ! sql_diag_count="$(az monitor diagnostic-settings list --resource "${sql_db_id}" --query "length(@)" -o tsv)"; then
+    echo "  ERROR: could not read diagnostic settings on ${sql_db_id}" >&2
+    exit 2
+  fi
+  check "$([[ "${sql_diag_count}" -gt 0 ]] && echo true || echo false)" \
+    "diagnostics on SQL database ${sql_db}" \
+    "no diagnostic setting on ${sql_db_id}"
+
+  acs_actions="$(az role definition list --custom-role-only true \
+    --query "[?starts_with(roleName, 'Communication Email Sender')].permissions[0].actions[]" -o tsv 2>/dev/null || true)"
+  if [[ -z "${acs_actions}" ]]; then
+    fail "custom role 'Communication Email Sender' not found"
+  elif grep -qi "listKeys" <<<"${acs_actions}"; then
+    fail "ACS custom role grants listKeys; it must stay keyless"
+  else
+    pass "ACS custom role omits listKeys (keyless Entra email send only)"
+  fi
+else
+  echo "  SKIPPED: AZURE_WORKFLOW_SQL_SERVER unset (workflow_enabled=false)"
+fi
+
 echo
 if [[ "${failures}" -gt 0 ]]; then
   echo "security_check: ${failures} control(s) failed in ${env_name}" >&2

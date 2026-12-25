@@ -3,15 +3,22 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from firmaware.agents.__main__ import main as agents_cli
 from firmaware.agents.briefing.critique import deterministic_briefing_checks
-from firmaware.agents.briefing.dispatch import GuardrailConfig, SimulatedEmailSink
+from firmaware.agents.briefing.dispatch import (
+    AzureEmailSink,
+    GuardrailConfig,
+    SimulatedEmailSink,
+    email_backend_from_env,
+)
 from firmaware.agents.briefing.graph import run_briefing_agent
 from firmaware.agents.contracts import (
     BriefingDraft,
@@ -523,6 +530,86 @@ class BriefingWorkflowTests(unittest.TestCase):
         self.assertEqual(agents_cli(["status", "UPC_00055", "--db", db_uri]), 0)
         self.assertEqual(store.get_latest_status("UPC_00055")["status"], "APPROVED")
         self.assertEqual(store.get_outcomes("UPC_00055")[0]["actual_outcome"], "SUCCESS")
+
+    def test_azure_email_sink_keyless_send_and_kill_switch_enforcement(self) -> None:
+        sent_messages: list[dict] = []
+
+        class _FakePoller:
+            def result(self) -> dict[str, str]:
+                return {"id": "acs-msg-001", "status": "Succeeded"}
+
+        class _FakeACSClient:
+            def begin_send(self, message: dict) -> _FakePoller:
+                sent_messages.append(message)
+                return _FakePoller()
+
+        sink = AzureEmailSink(
+            endpoint="https://acs-firmaware-dev.communication.azure.com",
+            sender_address="DoNotReply@firmaware.azurecomm.net",
+            client=_FakeACSClient(),
+        )
+        self.assertTrue(sink.is_external)
+
+        rec = self.store.upsert_recipient("SITE_028", "security_lead", "sec@contoso.com")
+        receipt = sink.send(
+            rec,
+            BriefingDraft(subject="Review UPC_00055", body="Body text."),
+            "UPC_00055",
+            "run-1",
+            "v1",
+        )
+        self.assertEqual(receipt, "acs:Succeeded:acs-msg-001")
+        self.assertEqual(len(sent_messages), 1)
+        self.assertEqual(sent_messages[0]["senderAddress"], "DoNotReply@firmaware.azurecomm.net")
+        self.assertEqual(sent_messages[0]["recipients"]["to"][0]["address"], "sec@contoso.com")
+
+        # Kill switch OFF must prevent AzureEmailSink.send() from being called at all
+        sent_messages.clear()
+        writer = ScriptedGenerator(
+            [
+                json.dumps({"ranked_points": ["Unseen Moxa device"], "gap_note": "No Moxa corpus."}),
+                json.dumps(
+                    {
+                        "subject": "Review UPC_00055 (Moxa)",
+                        "body": (
+                            "Deployment UPC_00055 for Moxa carries an advisory verdict of recommend_caution. "
+                            "The ML model saw unseen Moxa categories and RAG has no Moxa coverage. "
+                            "Automated agreement could not be evaluated, so please review before acting."
+                        ),
+                    }
+                ),
+            ]
+        )
+        critic = ScriptedGenerator([json.dumps({"passed": True, "reason": ""})], name="critic-llm")
+        run = run_briefing_agent(
+            orchestrator_result=_moxa_caution_result(run_id="run-acs-blocked"),
+            store=self.store,
+            writer_generator=writer,
+            critic_generator=critic,
+            email_backend=sink,
+            guardrail_config=GuardrailConfig(
+                actuation_enabled=False,
+                allowed_domains=frozenset({"contoso.com"}),
+            ),
+        )
+        self.assertEqual(run.recipients[0].outcome, "guardrail_blocked")
+        self.assertEqual(len(sent_messages), 0)
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                "FIRMAWARE_ACS_ENDPOINT": "https://acs.communication.azure.com",
+                "FIRMAWARE_ACS_SENDER_ADDRESS": "DoNotReply@example.azurecomm.net",
+            },
+        ):
+            self.assertIsInstance(
+                email_backend_from_env(self.tmp_path / "sim", use_simulated=True),
+                SimulatedEmailSink,
+            )
+            self.assertIsInstance(
+                email_backend_from_env(self.tmp_path / "sim", use_simulated=False),
+                AzureEmailSink,
+            )
 
 
 if __name__ == "__main__":

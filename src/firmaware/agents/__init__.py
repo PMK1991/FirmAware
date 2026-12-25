@@ -1,11 +1,13 @@
 """Bounded agentic workflow layer above FirmAware's ML and RAG layers."""
 
 from .briefing import (
+    AzureEmailSink,
     EmailBackend,
     GuardrailConfig,
     SimulatedEmailSink,
     build_briefing_graph,
     check_guardrails,
+    email_backend_from_env,
     run_briefing_agent,
 )
 from .checker import run_checker
@@ -29,10 +31,12 @@ from .contracts import (
 )
 from .evaluate import build_agent_probes, evaluate_agents, evaluate_critic_benchmark
 from .orchestrator import decide_verdict, run_orchestrator
-from .store import SQLiteStore, WorkflowStore, store_from_uri
+from .store import AzureSQLStore, SQLiteStore, WorkflowStore, store_from_uri
 
 __all__ = [
     "ActuationBlockedError",
+    "AzureEmailSink",
+    "AzureSQLStore",
     "BriefingDraft",
     "BriefingRunResult",
     "CheckerAssessment",
@@ -57,6 +61,7 @@ __all__ = [
     "build_briefing_graph",
     "check_guardrails",
     "decide_verdict",
+    "email_backend_from_env",
     "evaluate_agents",
     "evaluate_critic_benchmark",
     "run_briefing_agent",

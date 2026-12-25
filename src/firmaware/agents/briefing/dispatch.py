@@ -14,7 +14,7 @@ import os
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from ..contracts import BriefingDraft, Recipient
 from ..store import WorkflowStore
@@ -97,6 +97,82 @@ class SimulatedEmailSink:
         )
         path.write_text(content, encoding="utf-8", newline="\n")
         return str(path)
+
+
+class AzureEmailSink:
+    """Keyless Azure Communication Services Email sink using Entra Managed Identity.
+
+    Lazily imports `azure.communication.email` and `azure.identity` only when
+    sending so `src/firmaware/agents/` stays free of cloud SDK imports at
+    module load time. No ACS access key is ever used or accepted.
+    """
+
+    name = "azure_communication_email"
+    is_external = True
+
+    def __init__(
+        self,
+        endpoint: str,
+        sender_address: str,
+        client: Any | None = None,
+    ) -> None:
+        if not endpoint.strip():
+            raise ValueError("FIRMAWARE_ACS_ENDPOINT must be non-empty")
+        if "@" not in sender_address:
+            raise ValueError(f"Invalid FIRMAWARE_ACS_SENDER_ADDRESS: {sender_address!r}")
+        self.endpoint = endpoint.strip()
+        self.sender_address = sender_address.strip()
+        self._client = client
+
+    def _get_client(self) -> Any:
+        if self._client is not None:
+            return self._client
+        from azure.communication.email import EmailClient
+        from azure.identity import DefaultAzureCredential
+
+        self._client = EmailClient(self.endpoint, DefaultAzureCredential())
+        return self._client
+
+    def send(
+        self,
+        recipient: Recipient,
+        draft: BriefingDraft,
+        deployment_id: str,
+        run_id: str,
+        prompt_version: str,
+    ) -> str:
+        client = self._get_client()
+        message = {
+            "senderAddress": self.sender_address,
+            "recipients": {"to": [{"address": recipient.email}]},
+            "content": {
+                "subject": draft.subject,
+                "plainText": (
+                    f"{draft.body}\n\n"
+                    f"---\n"
+                    f"Deployment: {deployment_id} | Site: {recipient.site_id} | "
+                    f"Role: {recipient.role} | Run: {run_id} | Prompt: {prompt_version}\n"
+                ),
+            },
+        }
+        poller = client.begin_send(message)
+        result = poller.result()
+        msg_id = result.get("id") if isinstance(result, dict) else getattr(result, "id", None)
+        status = result.get("status") if isinstance(result, dict) else getattr(result, "status", "sent")
+        return f"acs:{status}:{msg_id or 'unknown'}"
+
+
+def email_backend_from_env(
+    simulated_dir: Path | str = Path("outputs") / "simulated_emails",
+    use_simulated: bool = True,
+) -> EmailBackend:
+    """Return `SimulatedEmailSink` by default, or keyless `AzureEmailSink` when opted in."""
+    if not use_simulated:
+        endpoint = os.getenv("FIRMAWARE_ACS_ENDPOINT", "").strip()
+        sender = os.getenv("FIRMAWARE_ACS_SENDER_ADDRESS", "").strip()
+        if endpoint and sender:
+            return AzureEmailSink(endpoint=endpoint, sender_address=sender)
+    return SimulatedEmailSink(simulated_dir)
 
 
 def _recipient_allowed(email: str, config: GuardrailConfig, is_external: bool) -> bool:

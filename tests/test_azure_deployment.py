@@ -1495,5 +1495,54 @@ class EvidenceLayerTests(unittest.TestCase):
         self.assertNotIn("search_sku", _read("infra", "azure", "envs", "prod.tfvars"))
 
 
+class AzureWorkflowTests(unittest.TestCase):
+    """Phase A4 agentic workflow infra must remain keyless, Entra-only, and gated."""
+
+    def test_workflow_sql_is_entra_only_serverless_with_zero_passwords(self) -> None:
+        tf = _read("infra", "azure", "modules", "workflow", "main.tf")
+        code = "\n".join(
+            line for line in tf.splitlines() if not line.lstrip().startswith("#")
+        )
+        self.assertIn("azuread_authentication_only = true", code)
+        self.assertRegex(code, r'minimum_tls_version\s*=\s*"1\.2"')
+        self.assertNotIn("administrator_login_password", code)
+        self.assertNotIn("administrator_login", code)
+        self.assertIn("auto_pause_delay_in_minutes", code)
+        self.assertIn('category = "SQLSecurityAuditEvents"', code)
+
+    def test_workflow_acs_email_is_keyless_and_forbids_list_keys(self) -> None:
+        tf = _read("infra", "azure", "modules", "workflow", "main.tf")
+        self.assertIn('resource "azurerm_communication_service" "this"', tf)
+        self.assertIn('resource "azurerm_email_communication_service" "this"', tf)
+        role_block = tf.split('resource "azurerm_role_definition" "acs_email_sender"')[1]
+        role_block = role_block.split("assignable_scopes")[0]
+        self.assertIn("not_actions", role_block)
+        self.assertIn("Microsoft.Communication/CommunicationServices/listKeys/action", role_block)
+
+    def test_app_operator_mode_requires_entra_auth_and_defaults_kill_switch_off(self) -> None:
+        app_tf = _read("infra", "azure", "modules", "app", "main.tf")
+        app_vars = _read("infra", "azure", "modules", "app", "variables.tf")
+        root_tf = _read("infra", "azure", "main.tf")
+        root_vars = _read("infra", "azure", "variables.tf")
+
+        self.assertNotIn("secret {", app_tf)
+        self.assertIn('var.workflow_mode != "operator" || var.entra_auth_enabled', app_tf)
+        self.assertIn("KEY|PASSWORD|SECRET|TOKEN", app_vars)
+        self.assertIn('FIRMAWARE_ACTUATION_ENABLED = "false"', root_tf)
+        self.assertIn('subresource = "sqlServer"', root_tf)
+        self.assertIn('default     = "readonly"', root_vars)
+
+    def test_security_check_and_workflow_smoke_verify_entra_sql_and_keyless_acs(self) -> None:
+        sec = _read("deploy", "azure", "security_check.sh")
+        self.assertIn("azureADOnlyAuthentication", sec)
+        self.assertIn("Communication Email Sender", sec)
+        self.assertIn("listKeys", sec)
+
+        smoke = _read("deploy", "azure", "smoke_test_workflow.sh")
+        self.assertIn("azureADOnlyAuthentication", smoke)
+        self.assertIn("FIRMAWARE_ACTUATION_ENABLED", smoke)
+        self.assertIn("firmaware.agents eval", smoke)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import sqlite3
+import struct
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from firmaware.agents.contracts import (
     CheckerAssessment,
@@ -14,7 +17,14 @@ from firmaware.agents.contracts import (
     RAGAssessment,
     StepTrace,
 )
-from firmaware.agents.store import SQLiteStore, store_from_uri
+from firmaware.agents.store import (
+    _SCHEMA_SQL,
+    AzureSQLStore,
+    SQLiteStore,
+    _pack_entra_token,
+    _parse_azuresql_uri,
+    store_from_uri,
+)
 
 
 def _sample_result(
@@ -167,10 +177,80 @@ class SQLiteStoreTests(unittest.TestCase):
         mem.upsert_recipient("SITE_001", "security_lead", "sec@example.com")
         self.assertEqual(len(mem.get_recipients("SITE_001")), 1)
         mem.close()
-        with self.assertRaises(NotImplementedError):
-            store_from_uri("azuresql://srv.database.windows.net/firmaware")
+
+        with mock.patch.object(AzureSQLStore, "ensure_schema"):
+            az = store_from_uri("azuresql://srv.database.windows.net/firmaware")
+            self.assertIsInstance(az, AzureSQLStore)
+            self.assertEqual(az.server, "srv.database.windows.net")
+            self.assertEqual(az.database, "firmaware")
+
+        with self.assertRaises(ValueError):
+            store_from_uri("azuresql://sa:secret@srv.database.windows.net/firmaware")
         with self.assertRaises(ValueError):
             store_from_uri("postgres://localhost/db")
+
+
+class AzureSQLStoreTests(unittest.TestCase):
+    def test_uri_parser_and_entra_token_struct_packing(self) -> None:
+        self.assertEqual(
+            _parse_azuresql_uri("azuresql://sql-dev.database.windows.net/firmaware-workflow"),
+            ("sql-dev.database.windows.net", "firmaware-workflow"),
+        )
+        with self.assertRaises(ValueError):
+            _parse_azuresql_uri("azuresql://user:pass@sql-dev.database.windows.net/db")
+        with self.assertRaises(ValueError):
+            _parse_azuresql_uri("azuresql://sql-dev.database.windows.net/")
+
+        packed = _pack_entra_token("eyJ-test-token")
+        length = struct.unpack("<I", packed[:4])[0]
+        self.assertEqual(length, len("eyJ-test-token".encode("utf-16-le")))
+        self.assertEqual(packed[4:].decode("utf-16-le"), "eyJ-test-token")
+
+    def test_azure_sql_store_six_table_roundtrip_via_injected_connection(self) -> None:
+        conn = sqlite3.connect(":memory:")
+        conn.executescript(_SCHEMA_SQL)
+        try:
+            store = AzureSQLStore(
+                server="sql-dev.database.windows.net",
+                database="firmaware-workflow",
+                connect_fn=lambda: conn,
+                ensure_schema=False,
+            )
+            r1 = store.upsert_recipient("SITE_028", "security_lead", "sec1@contoso.com")
+            r2 = store.upsert_recipient("SITE_028", "security_lead", "sec2@contoso.com")
+            self.assertEqual(r1.recipient_id, r2.recipient_id)
+            self.assertEqual(store.get_recipients("SITE_028")[0].email, "sec2@contoso.com")
+
+            res = _sample_result()
+            store.record_agent_run(res)
+            self.assertEqual(store.get_agent_run(res.run_id)["verdict"], "recommend_caution")
+            self.assertEqual(store.latest_agent_run("UPC_00055")["run_id"], res.run_id)
+
+            store.write_deployment_status("UPC_00055", "HUMAN_APPROVAL_NEEDED", 0.3759, res.run_id)
+            req_id, _ = store.create_approval_request(
+                "UPC_00055",
+                res.run_id,
+                r2.recipient_id,
+                "waiting",
+                briefing_subject="Review UPC_00055",
+                briefing_body="Body",
+                briefing_sent_at="2026-12-25T10:00:00Z",
+            )
+            self.assertTrue(store.has_approval_request("UPC_00055", res.run_id, r2.recipient_id))
+            self.assertEqual(store.count_dispatches_for_deployment("UPC_00055"), 1)
+            self.assertEqual(len(store.list_approval_requests(deployment_id="UPC_00055")), 1)
+
+            dec_id, _ = store.record_decision(req_id, "approved", "operator@contoso.com", "Verified")
+            self.assertGreater(dec_id, 0)
+            history = store.get_status_history("UPC_00055")
+            self.assertEqual([h["status"] for h in history], ["HUMAN_APPROVAL_NEEDED", "APPROVED"])
+            self.assertEqual([h["is_latest"] for h in history], [0, 1])
+
+            oid = store.record_outcome("UPC_00055", "SUCCESS", "ops@contoso.com", notes="Clean")
+            self.assertGreater(oid, 0)
+            self.assertEqual(store.get_outcomes("UPC_00055")[0]["actual_outcome"], "SUCCESS")
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":

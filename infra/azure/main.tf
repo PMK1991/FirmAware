@@ -60,13 +60,18 @@ module "network" {
   resource_group_name = module.foundation.resource_group_name
   tags                = local.tags
 
-  private_endpoint_targets = {
-    blob      = { resource_id = module.storage.storage_account_id, subresource = "blob", dns_zone = "privatelink.blob.core.windows.net" }
-    dfs       = { resource_id = module.storage.storage_account_id, subresource = "dfs", dns_zone = "privatelink.dfs.core.windows.net" }
-    registry  = { resource_id = module.foundation.container_registry_id, subresource = "registry", dns_zone = "privatelink.azurecr.io" }
-    vault     = { resource_id = module.foundation.key_vault_id, subresource = "vault", dns_zone = "privatelink.vaultcore.azure.net" }
-    workspace = { resource_id = module.workspace.workspace_id, subresource = "amlworkspace", dns_zone = "privatelink.api.azureml.ms" }
-  }
+  private_endpoint_targets = merge(
+    {
+      blob      = { resource_id = module.storage.storage_account_id, subresource = "blob", dns_zone = "privatelink.blob.core.windows.net" }
+      dfs       = { resource_id = module.storage.storage_account_id, subresource = "dfs", dns_zone = "privatelink.dfs.core.windows.net" }
+      registry  = { resource_id = module.foundation.container_registry_id, subresource = "registry", dns_zone = "privatelink.azurecr.io" }
+      vault     = { resource_id = module.foundation.key_vault_id, subresource = "vault", dns_zone = "privatelink.vaultcore.azure.net" }
+      workspace = { resource_id = module.workspace.workspace_id, subresource = "amlworkspace", dns_zone = "privatelink.api.azureml.ms" }
+    },
+    var.workflow_enabled ? {
+      sql = { resource_id = module.workflow[0].sql_server_id, subresource = "sqlServer", dns_zone = "privatelink.database.windows.net" }
+    } : {},
+  )
 }
 
 module "storage" {
@@ -201,6 +206,25 @@ module "evidence" {
   models              = var.foundry_models
 }
 
+module "workflow" {
+  source = "./modules/workflow"
+  count  = var.workflow_enabled ? 1 : 0
+
+  name_prefix                = local.name_prefix
+  env                        = var.env
+  location                   = var.location
+  resource_group_name        = module.foundation.resource_group_name
+  unique_suffix              = var.unique_suffix
+  tags                       = local.tags
+  network_isolation          = var.network_isolation
+  log_analytics_workspace_id = module.foundation.log_analytics_workspace_id
+  log_retention_days         = var.log_retention_days
+  sql_admin_login            = coalesce(var.workflow_sql_admin_login, local.cicd_identity_name)
+  sql_admin_object_id        = coalesce(var.workflow_sql_admin_object_id, module.identity.cicd_identity_principal_id)
+  app_principal_id           = module.identity.app_identity_principal_id
+  acs_data_location          = var.workflow_acs_data_location
+}
+
 module "app" {
   source = "./modules/app"
 
@@ -240,10 +264,22 @@ module "app" {
     FIRMAWARE_FOUNDRY_EMBEDDING_DEPLOYMENT = var.evidence_embedding_model
   }
 
+  workflow_mode      = var.workflow_mode
+  entra_auth_enabled = var.app_entra_auth_enabled
+  workflow_env = var.workflow_enabled ? {
+    FIRMAWARE_WORKFLOW_DB_URI           = module.workflow[0].workflow_db_uri
+    FIRMAWARE_ACS_ENDPOINT              = module.workflow[0].acs_endpoint
+    FIRMAWARE_ACS_SENDER_ADDRESS        = module.workflow[0].acs_sender_address
+    FIRMAWARE_ACTUATION_ENABLED         = tostring(var.workflow_actuation_enabled)
+    FIRMAWARE_ALLOWED_RECIPIENT_DOMAINS = join(",", var.workflow_allowed_recipient_domains)
+    } : {
+    FIRMAWARE_ACTUATION_ENABLED = "false"
+  }
+
   # The identity's read grants must exist before a replica starts, or the first
   # page load fails on authorization and the revision looks broken. Same
   # propagation problem the workspace has, and the same sleep answers it.
-  depends_on = [time_sleep.role_propagation, module.evidence]
+  depends_on = [time_sleep.role_propagation, module.evidence, module.workflow]
 }
 
 module "policy" {

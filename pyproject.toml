@@ -118,6 +118,14 @@ rag = [
 agents = [
   "langgraph>=1.0,<2",
 ]
+# Keyless Azure workflow persistence (Azure SQL Serverless via Entra token) and
+# outbound email (Azure Communication Services via Managed Identity). Separate
+# from `azure` so the read-only app and AML training images do not pull ODBC or
+# ACS clients until operator workflow mode is enabled.
+azure-workflow = [
+  "azure-communication-email>=1.0,<2",
+  "pyodbc>=5.1,<6",
+]
 notebooks = [
   "ipykernel>=6.29,<7",
   "jupyterlab>=4.3,<5",

@@ -22,7 +22,11 @@ from ..rag.__main__ import (
 )
 from ..rag.corpus import load_manifest
 from ..rag.generate import judge_from_env
-from .briefing import SimulatedEmailSink, guardrail_config_from_env, run_briefing_agent
+from .briefing import (
+    email_backend_from_env,
+    guardrail_config_from_env,
+    run_briefing_agent,
+)
 from .evaluate import evaluate_agents
 from .orchestrator import run_orchestrator
 from .store import WorkflowStore, store_from_uri
@@ -67,6 +71,11 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         default=DEFAULT_SIMULATED_EMAIL_DIR,
         help="directory for simulated email files",
+    )
+    brief_cmd.add_argument(
+        "--send-live",
+        action="store_true",
+        help="use keyless Azure Communication Services Email when configured (still gated by guardrails)",
     )
     brief_cmd.add_argument("--out", type=Path, help="optional JSON path for the briefing result")
 
@@ -246,7 +255,9 @@ def _cmd_brief(args: argparse.Namespace) -> int:
         store=store,
         writer_generator=writer,
         critic_generator=critic,
-        email_backend=SimulatedEmailSink(args.email_dir),
+        email_backend=email_backend_from_env(
+            simulated_dir=args.email_dir, use_simulated=not args.send_live
+        ),
         guardrail_config=guardrail_config_from_env(),
     )
     print(

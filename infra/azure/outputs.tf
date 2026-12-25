@@ -127,3 +127,31 @@ output "app_identity_principal_id" {
   description = "Read by smoke_test_app.sh, which asserts this principal holds four read-only assignments and nothing that can write."
   value       = module.identity.app_identity_principal_id
 }
+
+# --- agentic workflow layer ---------------------------------------------------
+
+output "workflow_enabled" {
+  value = tostring(var.workflow_enabled)
+}
+
+output "workflow_sql_server_name" {
+  value = var.workflow_enabled ? module.workflow[0].sql_server_name : null
+}
+
+output "workflow_sql_database_name" {
+  value = var.workflow_enabled ? module.workflow[0].sql_database_name : null
+}
+
+output "workflow_db_uri" {
+  description = "Entra-only Azure SQL URI (no credentials)."
+  value       = var.workflow_enabled ? module.workflow[0].workflow_db_uri : null
+}
+
+output "workflow_acs_endpoint" {
+  description = "Keyless Azure Communication Services endpoint."
+  value       = var.workflow_enabled ? module.workflow[0].acs_endpoint : null
+}
+
+output "workflow_acs_sender_address" {
+  value = var.workflow_enabled ? module.workflow[0].acs_sender_address : null
+}
