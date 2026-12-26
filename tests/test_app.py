@@ -861,16 +861,21 @@ class AppTests(unittest.TestCase):
                 self.assertEqual(reqs[0]["status"], "approved")
                 self.assertEqual(store.get_latest_status("deployment-0001")["status"], "APPROVED")
 
-                # Record a post-deployment outcome via the form
+                # Record a post-deployment outcome via the form (set form inputs
+                # before submitting once; an intermediate .run() drops unsubmitted
+                # st.form widget edits in Streamlit 1.66+).
+                next(
+                    s for s in page.selectbox if s.label == "Deployment ID"
+                ).set_value("deployment-0001")
                 next(
                     s for s in page.selectbox if s.label == "Actual outcome"
-                ).set_value("FAILED").run()
+                ).set_value("FAILED")
                 next(
                     b for b in page.button if b.label == "Record Outcome"
                 ).click().run()
                 self.assertEqual(page.exception, [])
 
-                outcomes = store.get_outcomes("deployment-0000") + store.get_outcomes("deployment-0001")
+                outcomes = store.get_outcomes("deployment-0001")
                 self.assertTrue(
                     any(
                         o["actual_outcome"] == "FAILED"

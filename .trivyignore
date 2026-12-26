@@ -56,6 +56,11 @@ CVE-2026-2614
 # sqlite locally or the AML-hosted server, never FileStore. Fixed past 3.17.1,
 # beyond the MLflow 2 pin.
 CVE-2026-53995
+# Added 2026-12-26: information disclosure via insufficient validation in
+# CreateModelVersion on the MLflow tracking server. This image runs no MLflow
+# server and uses MLflow strictly as a client against AML's managed tracking
+# server via Entra ID. Fixed in 3.15.0, beyond the hard mlflow==2.22.5 pin.
+CVE-2026-69148
 
 # --- mlflow 2.22.5: command / code execution in the server and model serving -
 # Reached through `mlflow models serve` and the recipe/deployment entrypoints.

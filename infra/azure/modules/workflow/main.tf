@@ -9,7 +9,9 @@
 
 resource "azurerm_mssql_server" "workflow" {
   # checkov:skip=CKV_AZURE_113:public_network_access_enabled is false whenever network_isolation is true (prod); dev relaxes private endpoints for cost while keeping Entra-only auth enforced
+  # checkov:skip=CKV2_AZURE_2:SQL Vulnerability Assessment requires a storage account access key or SAS token, which conflicts with FirmAware zero-key storage (shared_access_key_enabled = false); SQLSecurityAuditEvents stream to Log Analytics instead
   # checkov:skip=CKV2_AZURE_27:Microsoft Defender for SQL bills per server per month; dev and initial rollout rely on Entra-only auth and Log Analytics SQLSecurityAuditEvents instead
+  # checkov:skip=CKV2_AZURE_45:the sqlServer private endpoint is created by module.network whenever network_isolation and workflow_enabled are true (prod); dev relaxes private endpoints for cost while enforcing Entra-only SQL authentication
   name                          = "sql-${var.name_prefix}-${var.unique_suffix}"
   resource_group_name           = var.resource_group_name
   location                      = var.location
@@ -43,6 +45,7 @@ resource "azurerm_mssql_server_extended_auditing_policy" "workflow" {
 # where SQL is reached exclusively via its Private Endpoint.
 resource "azurerm_mssql_firewall_rule" "azure_services" {
   # checkov:skip=CKV_AZURE_11:only instantiated when network_isolation is false (dev cost profile without private endpoints); authentication still requires an Entra ID token from an authorized principal
+  # checkov:skip=CKV2_AZURE_34:AllowAzureServices firewall rule is created only when network_isolation is false (dev without private endpoints); prod creates count=0 and connects exclusively over Private Link with Entra ID tokens
   count = var.network_isolation ? 0 : 1
 
   name             = "AllowAzureServices"
