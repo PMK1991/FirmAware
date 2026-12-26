@@ -99,14 +99,20 @@ foundry_models = {
   "gpt-oss-120b"           = { format = "OpenAI-OSS", version = "1", capacity = 50 }
 }
 
-# Agentic workflow layer (Phase A4): provisions Entra-only Azure SQL Serverless
-# (auto-pause 60m, zero SQL passwords) and keyless ACS Email. Keeps the public
-# page strictly read-only (`workflow_mode = "readonly"`) and external email
-# blocked (`workflow_actuation_enabled = false`) by default.
+# Agentic workflow layer (Phase A4–A5): provisions Entra-only Azure SQL
+# Serverless (auto-pause 60m, zero SQL passwords) and keyless ACS Email, and
+# enables secretless Entra ID Easy Auth (OIDC ID token, zero client secrets) so
+# authenticated tenant operators can run the Cross-Checker, Decision Briefing
+# Agent, and Approval Queue live in dev. External email actuation stays off by
+# default (`workflow_actuation_enabled = false`, dry-run preview persisted).
 #
 # SQL Server is placed in centralus because this subscription restricts new
 # Microsoft.Sql/servers provisioning in eastus (verified via SQL capabilities:
 # centralus is Default with GP_S_Gen5_2 Available). Diagnostics still stream
 # cross-region into the eastus Log Analytics workspace.
-workflow_enabled      = true
-workflow_sql_location = "centralus"
+workflow_enabled                   = true
+workflow_sql_location              = "centralus"
+app_entra_auth_enabled             = true
+app_entra_client_id                = "166dd9fa-e9d4-44ef-97a2-617eabd6776e"
+workflow_mode                      = "operator"
+workflow_allowed_recipient_domains = ["contoso.com"]

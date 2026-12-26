@@ -190,14 +190,14 @@ jobs:
           trivyignores: .trivyignore
 
       # The page is a genuinely different image, not a variant of the one above:
-      # `app,azure` instead of `train,azure`, so it carries Streamlit, Plotly and
-      # the ADLS client and carries neither scikit-learn, xgboost nor mlflow.
-      # Nothing else in this repository scans that surface, and it is the only
-      # image in the deployment that anonymous callers on the internet can reach.
+      # `app,azure,agents,azure-workflow` instead of `train,azure`, so it carries
+      # Streamlit, Plotly, the ADLS/Foundry/Search clients, LangGraph, pyodbc +
+      # msodbcsql18 and keyless ACS Email while carrying neither scikit-learn,
+      # xgboost nor mlflow. Nothing else in this repository scans that surface.
       - name: Build page image
         run: |
           docker build --platform linux/amd64 \
-            --build-arg PIP_EXTRAS=app,azure \
+            --build-arg PIP_EXTRAS=app,azure,agents,azure-workflow \
             --target app \
             -t firmaware-app:ci .
 

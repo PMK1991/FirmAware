@@ -356,6 +356,12 @@ variable "app_entra_auth_enabled" {
   description = "Set true only when Container Apps built-in Entra ID authentication (Easy Auth) is configured."
 }
 
+variable "app_entra_client_id" {
+  type        = string
+  default     = ""
+  description = "Client ID of the single-tenant secretless Entra ID app registration used by Container Apps Easy Auth when app_entra_auth_enabled = true."
+}
+
 variable "workflow_actuation_enabled" {
   type        = bool
   default     = false

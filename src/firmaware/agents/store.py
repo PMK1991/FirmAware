@@ -817,23 +817,38 @@ class AzureSQLStore:
         if self._connect_fn is not None:
             return self._connect_fn()
 
+        import time
+
         import pyodbc
         from azure.identity import DefaultAzureCredential
 
         credential = DefaultAzureCredential()
-        token = credential.get_token(_AZURE_SQL_SCOPE).token
-        token_struct = _pack_entra_token(token)
         conn_str = (
             f"Driver={{{self.driver}}};"
             f"Server=tcp:{self.server},1433;"
             f"Database={self.database};"
             "Encrypt=yes;TrustServerCertificate=no;Connection Timeout=30;"
         )
-        return pyodbc.connect(
-            conn_str,
-            attrs_before={_SQL_COPT_SS_ACCESS_TOKEN: token_struct},
-            autocommit=False,
-        )
+        # Azure SQL Serverless auto-pauses after 60m idle and returns error 40613
+        # ("Database is not currently available") while waking for ~20-45s.
+        last_exc: Exception | None = None
+        for attempt in range(4):
+            token = credential.get_token(_AZURE_SQL_SCOPE).token
+            token_struct = _pack_entra_token(token)
+            try:
+                return pyodbc.connect(
+                    conn_str,
+                    attrs_before={_SQL_COPT_SS_ACCESS_TOKEN: token_struct},
+                    autocommit=False,
+                )
+            except Exception as exc:  # pragma: no cover - live Azure SQL auto-resume path
+                last_exc = exc
+                msg = str(exc).lower()
+                if attempt < 3 and ("40613" in msg or "not currently available" in msg):
+                    time.sleep(15)
+                    continue
+                raise
+        raise last_exc  # pragma: no cover
 
     @contextmanager
     def _connect(self) -> Iterator[Any]:

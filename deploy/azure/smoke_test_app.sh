@@ -31,6 +31,7 @@ expected_client_id="${FIRMAWARE_APP_CLIENT_ID:?FIRMAWARE_APP_CLIENT_ID is requir
 app_principal_id="${FIRMAWARE_APP_PRINCIPAL_ID:?FIRMAWARE_APP_PRINCIPAL_ID is required}"
 scores_scope="${FIRMAWARE_SCORES_CONTAINER_ID:-}"
 workflow_enabled="${FIRMAWARE_WORKFLOW_ENABLED:-false}"
+entra_auth_enabled="${FIRMAWARE_APP_ENTRA_AUTH:-false}"
 
 container_app="ca-firmaware-${env_name}"
 
@@ -70,29 +71,56 @@ done
 [[ "${status}" == "200" ]] || fail "/_stcore/health returned ${status} after ~10 minutes"
 pass "/_stcore/health returns 200"
 
-# --- [2] the page is reachable, and anonymously ------------------------------
-# The hosting spec makes Entra ID authentication a non-negotiable and expects a
-# 302 to a login page here. That was overridden deliberately: this page is meant
-# to be shareable by link, and the decision is recorded in infra/azure/README.md
-# under "A public page".
+# --- [2] the access posture matches the deployment decision -------------------
+# When FIRMAWARE_APP_ENTRA_AUTH=true (dev operator workflow mode), Container
+# Apps Easy Auth must intercept every unauthenticated GET / (302 to Entra for
+# browsers, 401 for non-browser clients) -- returning 200 anonymously would
+# expose operator write controls and must fail the deploy.
 #
-# So the assertion is inverted rather than dropped. If someone later enables
-# authentication without updating that record, this check fails and says so --
-# which is the correct outcome either way, because a deployment whose access
-# model has silently changed is a deployment nobody can reason about.
+# When FIRMAWARE_APP_ENTRA_AUTH=false (public read-only mode, recorded in
+# infra/azure/README.md), GET / must answer 200 anonymously and fail on
+# 302/401/403 so an accidental auth toggle never goes unnoticed.
 
-echo "[2] the page is reachable without credentials"
-
-root_status="$(curl --silent --show-error --location --max-time 60 \
-  --output /dev/null --write-out '%{http_code}' "https://${fqdn}/" || echo "000")"
-case "${root_status}" in
-  200) pass "GET / returns 200 to an unauthenticated caller, as intended" ;;
-  302|401|403)
-    fail "GET / returned ${root_status}: something is requiring authentication. \
+if [[ "${entra_auth_enabled}" == "true" ]]; then
+  echo "[2] the page enforces Entra ID Easy Auth (no anonymous access)"
+  browser_headers="$(curl --silent --show-error --max-time 60 --dump-header - \
+    --output /dev/null \
+    -A "Mozilla/5.0 (X11; Linux x86_64)" \
+    -H "Accept: text/html,application/xhtml+xml" \
+    "https://${fqdn}/")" || fail "could not probe GET / on https://${fqdn}/"
+  browser_status="$(awk 'NR==1 {print $2}' <<<"${browser_headers}" | tr -d '\r')"
+  location_hdr="$(awk 'tolower($0) ~ /^location:/ {print; exit}' <<<"${browser_headers}" | tr -d '\r')"
+  case "${browser_status}" in
+    302)
+      if grep -Eqi 'login\.(microsoftonline|windows)\.net' <<<"${location_hdr}"; then
+        pass "browser GET / redirects (302) to Entra ID login"
+      else
+        fail "browser GET / returned 302 but Location is not Entra ID: ${location_hdr}"
+      fi
+      ;;
+    401|403)
+      pass "unauthenticated GET / refused (${browser_status}) by Entra ID Easy Auth"
+      ;;
+    200)
+      fail "GET / returned 200 anonymously while FIRMAWARE_APP_ENTRA_AUTH=true -- refusing to expose operator workflow without Entra login (see infra/azure/README.md)"
+      ;;
+    *)
+      fail "GET / returned unexpected status ${browser_status:-empty} under Entra Easy Auth"
+      ;;
+  esac
+else
+  echo "[2] the page is reachable without credentials"
+  root_status="$(curl --silent --show-error --location --max-time 60 \
+    --output /dev/null --write-out '%{http_code}' "https://${fqdn}/" || echo "000")"
+  case "${root_status}" in
+    200) pass "GET / returns 200 to an unauthenticated caller, as intended" ;;
+    302|401|403)
+      fail "GET / returned ${root_status}: something is requiring authentication. \
 That may well be an improvement, but it contradicts the recorded decision -- \
-update 'A public page' in infra/azure/README.md and this check together." ;;
-  *) fail "GET / returned ${root_status}" ;;
-esac
+update infra/azure/README.md and this check together." ;;
+    *) fail "GET / returned ${root_status}" ;;
+  esac
+fi
 
 # --- [3] HTTPS only -----------------------------------------------------------
 

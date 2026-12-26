@@ -1558,9 +1558,57 @@ class AzureWorkflowTests(unittest.TestCase):
         assign_block = wf_tf.split('resource "azurerm_role_assignment" "app_acs_email_sender"')[1]
         self.assertIn("scope              = azurerm_communication_service.this.id", assign_block)
 
-        self.assertIn('workflow_sql_location = "centralus"', dev_tfvars)
+        self.assertRegex(dev_tfvars, r'workflow_sql_location\s*=\s*"centralus"')
+        self.assertIn("app_entra_auth_enabled", dev_tfvars)
+        self.assertRegex(dev_tfvars, r'workflow_mode\s*=\s*"operator"')
         self.assertIn("coalesce(var.workflow_sql_location, var.location)", _read("infra", "azure", "main.tf"))
         self.assertIn('name.endswith("/master")', _read("deploy", "azure", "security_check.sh"))
+
+    def test_entra_easy_auth_is_secretless_and_workflow_image_carries_odbc(self) -> None:
+        app_tf = _read("infra", "azure", "modules", "app", "main.tf")
+        app_code = "\n".join(
+            line for line in app_tf.splitlines() if not line.lstrip().startswith("#")
+        )
+        self.assertIn('resource "azapi_resource" "auth_config"', app_code)
+        self.assertIn("Microsoft.App/containerApps/authConfigs@2024-03-01", app_code)
+        self.assertIn('unauthenticatedClientAction = "RedirectToLoginPage"', app_code)
+        self.assertIn('excludedPaths               = ["/_stcore/health"]', app_code)
+        # Zero client secrets: OIDC id_token flow never declares clientSecretSettingName.
+        self.assertNotIn("clientSecretSettingName", app_code)
+        self.assertNotIn("secret {", app_code)
+
+        dockerfile_app = _read("Dockerfile").split("FROM runtime AS app")[1]
+        self.assertIn("msodbcsql18", dockerfile_app)
+        self.assertIn("langgraph", dockerfile_app)
+        self.assertIn("pyodbc", dockerfile_app)
+        self.assertIn("azure.communication.email", dockerfile_app)
+
+        for wf in ("azure-ci.yaml", "azure-deploy-dev.yaml"):
+            text = _read(".github", "workflows", wf)
+            self.assertIn("app,azure,agents,azure-workflow", text)
+
+        init_py = _read("deploy", "azure", "init_workflow_db.py")
+        self.assertIn("WITH SID =", init_py)
+        self.assertIn("TYPE = E", init_py)
+        self.assertNotIn("FROM EXTERNAL PROVIDER", init_py)
+
+        # Verify little-endian GUID -> SQL SID conversion helper directly.
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "init_workflow_db", AZURE_DEPLOY / "init_workflow_db.py"
+        )
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertEqual(
+            mod.client_id_to_sql_sid("102dd1c0-a6b7-42cf-9f74-e92c130364f1"),
+            "0xC0D12D10B7A6CF429F74E92C130364F1",
+        )
+        with self.assertRaises(ValueError):
+            mod.ensure_app_db_user(
+                None, "bad]; DROP TABLE agent_runs;--", "102dd1c0-a6b7-42cf-9f74-e92c130364f1"
+            )
 
         deploy_dev = _read(".github", "workflows", "azure-deploy-dev.yaml")
         self.assertIn("AZURE_WORKFLOW_SQL_SERVER:", deploy_dev)

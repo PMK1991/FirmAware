@@ -113,11 +113,12 @@ CMD ["sh", "-c", "azmlinfsrv --entry_script \"${AZUREML_ENTRY_SCRIPT:-/var/azure
 # `firmaware.io` code the pipeline writes them with -- a divergence there would
 # show as a rendering bug rather than as a version mismatch.
 #
-# Built with `--build-arg PIP_EXTRAS=app,azure --target app`. Note `app,azure`
-# and NOT `train,azure`: the page never trains, never scores, and never loads a
-# model, so scikit-learn, xgboost and mlflow have no business being in an image
-# that is reachable from the internet. That is the whole reason `train` is an
-# extra rather than a base dependency.
+# Built with `--build-arg PIP_EXTRAS=app,azure,agents,azure-workflow --target app`.
+# Deliberately excludes `train`: the page never trains, never scores, and never
+# loads a model, so scikit-learn, xgboost and mlflow stay out of the internet-
+# facing image. `agents` (LangGraph) and `azure-workflow` (pyodbc + ACS Email)
+# plus Microsoft's ODBC Driver 18 (`msodbcsql18`) power the Entra-gated Agentic
+# Workflow layer (Cross-Checker, Decision Briefing Agent, Approval Queue).
 #
 # Stage order here is FORCED, not chosen. ACR Tasks build with the classic
 # builder, which builds every stage that precedes --target regardless of whether
@@ -135,15 +136,31 @@ CMD ["sh", "-c", "azmlinfsrv --entry_script \"${AZUREML_ENTRY_SCRIPT:-/var/azure
 FROM runtime AS app
 USER root
 
+# Microsoft ODBC Driver 18 for Entra-only Azure SQL Serverless connections via
+# pyodbc. Installed only in the `app` stage (never in `runtime` or `azureml`),
+# using Microsoft's official packages-microsoft-prod.deb (carries the current
+# Debian 13/2025 signing key) and purging `curl` immediately afterwards.
+RUN apt-get update \
+    && apt-get install --no-install-recommends --yes curl unixodbc \
+    && . /etc/os-release \
+    && curl -fsSL "https://packages.microsoft.com/config/debian/${VERSION_ID}/packages-microsoft-prod.deb" \
+         -o /tmp/packages-microsoft-prod.deb \
+    && dpkg -i /tmp/packages-microsoft-prod.deb \
+    && rm -f /tmp/packages-microsoft-prod.deb \
+    && apt-get update \
+    && ACCEPT_EULA=Y apt-get install --no-install-recommends --yes msodbcsql18 \
+    && apt-get purge --yes --auto-remove curl \
+    && rm -rf /var/lib/apt/lists/*
+
 # The same build-time guard the azureml stage uses, for the same reason: a
 # missing extra should fail here, in seconds, rather than as a container that
 # rolls out and then fails its readiness probe.
 #
-# Both halves matter. streamlit is the server; azure.identity is how the page
-# authenticates to ADLS, and without it `firmaware.io` raises ContractViolation
-# on the first abfss:// read -- which looks like a permissions problem.
-RUN python -c "import streamlit, azure.identity" \
-    || (echo "build this target with --build-arg PIP_EXTRAS=app,azure" >&2; exit 1)
+# Every runtime surface is verified: streamlit (UI), azure.identity (ADLS/Search/
+# Foundry/SQL/ACS auth), langgraph (Decision Briefing Agent), pyodbc (Azure SQL),
+# and azure.communication.email (keyless ACS notifications).
+RUN python -c "import streamlit, azure.identity, langgraph, pyodbc, azure.communication.email" \
+    || (echo "build this target with --build-arg PIP_EXTRAS=app,azure,agents,azure-workflow" >&2; exit 1)
 
 # app.py resolves DEMO_DIR relative to its own file, so demo/ has to sit beside
 # it. .streamlit/config.toml carries the theme, and Streamlit only reads it from
