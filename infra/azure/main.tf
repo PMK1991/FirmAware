@@ -212,7 +212,7 @@ module "workflow" {
 
   name_prefix                = local.name_prefix
   env                        = var.env
-  location                   = var.location
+  location                   = coalesce(var.workflow_sql_location, var.location)
   resource_group_name        = module.foundation.resource_group_name
   resource_group_id          = module.foundation.resource_group_id
   unique_suffix              = var.unique_suffix

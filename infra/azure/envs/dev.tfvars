@@ -103,4 +103,10 @@ foundry_models = {
 # (auto-pause 60m, zero SQL passwords) and keyless ACS Email. Keeps the public
 # page strictly read-only (`workflow_mode = "readonly"`) and external email
 # blocked (`workflow_actuation_enabled = false`) by default.
-workflow_enabled = true
+#
+# SQL Server is placed in centralus because this subscription restricts new
+# Microsoft.Sql/servers provisioning in eastus (verified via SQL capabilities:
+# centralus is Default with GP_S_Gen5_2 Available). Diagnostics still stream
+# cross-region into the eastus Log Analytics workspace.
+workflow_enabled      = true
+workflow_sql_location = "centralus"
