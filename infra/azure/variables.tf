@@ -380,6 +380,12 @@ variable "workflow_sql_admin_object_id" {
   description = "Entra ID object ID for SQL Server Entra-only administrator (defaults to CI identity principal ID)."
 }
 
+variable "workflow_sql_location" {
+  type        = string
+  default     = null
+  description = "Optional Azure region override for the workflow SQL Server when the primary region restricts SQL provisioning (defaults to var.location)."
+}
+
 variable "workflow_acs_data_location" {
   type        = string
   default     = "United States"

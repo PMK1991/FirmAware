@@ -10,7 +10,7 @@ variable "env" {
 
 variable "location" {
   type        = string
-  description = "Azure region for SQL and diagnostics."
+  description = "Azure region for the workflow SQL Server (defaults to root var.location, or var.workflow_sql_location when overridden)."
 }
 
 variable "resource_group_name" {

@@ -1545,9 +1545,11 @@ class AzureWorkflowTests(unittest.TestCase):
 
     def test_dev_enables_workflow_infra_and_wires_live_security_checks(self) -> None:
         dev_tfvars = _read("infra", "azure", "envs", "dev.tfvars")
-        self.assertIn("workflow_enabled = true", dev_tfvars)
+        self.assertRegex(dev_tfvars, r"workflow_enabled\s*=\s*true")
 
         wf_tf = _read("infra", "azure", "modules", "workflow", "main.tf")
+        self.assertIn('category = "EmailStatusUpdateOperational"', wf_tf)
+        self.assertNotIn("EmailDeliveryReportOperational", wf_tf)
         role_block = wf_tf.split('resource "azurerm_role_definition" "acs_email_sender"')[1]
         role_block = role_block.split('\nresource "')[0]
         self.assertIn("scope       = var.resource_group_id", role_block)
@@ -1555,6 +1557,10 @@ class AzureWorkflowTests(unittest.TestCase):
 
         assign_block = wf_tf.split('resource "azurerm_role_assignment" "app_acs_email_sender"')[1]
         self.assertIn("scope              = azurerm_communication_service.this.id", assign_block)
+
+        self.assertIn('workflow_sql_location = "centralus"', dev_tfvars)
+        self.assertIn("coalesce(var.workflow_sql_location, var.location)", _read("infra", "azure", "main.tf"))
+        self.assertIn('name.endswith("/master")', _read("deploy", "azure", "security_check.sh"))
 
         deploy_dev = _read(".github", "workflows", "azure-deploy-dev.yaml")
         self.assertIn("AZURE_WORKFLOW_SQL_SERVER:", deploy_dev)

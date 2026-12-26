@@ -114,6 +114,10 @@ Each environment resource group contains:
   diagnostics to Log Analytics, plus a SQL Private Endpoint when `network_isolation = true`)
   and keyless Azure Communication Services Email (`AzureManagedDomain`, scoped
   custom role `Communication Email Sender` explicitly denying `listKeys/action`).
+  An optional `workflow_sql_location` override lets SQL Server deploy into an
+  available region (e.g. `centralus` in dev when `eastus` SQL provisioning is
+  subscription-restricted) while streaming diagnostics to the environment's Log
+  Analytics workspace.
   Container App operator write mode (`workflow_mode = "operator"`) is blocked by
   a Terraform precondition unless `app_entra_auth_enabled = true`, and external
   email actuation defaults off (`FIRMAWARE_ACTUATION_ENABLED = "false"`).

@@ -221,11 +221,15 @@ import sys
 required = set(sys.argv[1].split())
 problems = []
 for resource in json.load(sys.stdin):
+    name = resource.get("name") or ""
+    kind = resource.get("type") or ""
+    # Azure automatically creates a read-only system `master` database on every
+    # SQL server without tags and refuses ARM tag writes on it.
+    if kind == "Microsoft.Sql/servers/databases" and name.endswith("/master"):
+        continue
     tags = resource.get("tags") or {}
     missing = required - set(tags)
     if missing:
-        name = resource.get("name")
-        kind = resource.get("type")
         problems.append("%s (%s): missing %s" % (name, kind, sorted(missing)))
 print("\n".join(problems))
 ' "app env owner cost_center data_classification managed_by")"

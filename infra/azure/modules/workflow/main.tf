@@ -132,7 +132,7 @@ resource "azurerm_monitor_diagnostic_setting" "acs" {
   }
 
   enabled_log {
-    category = "EmailDeliveryReportOperational"
+    category = "EmailStatusUpdateOperational"
   }
 }
 
