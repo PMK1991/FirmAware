@@ -1534,12 +1534,12 @@ class AzureWorkflowTests(unittest.TestCase):
 
     def test_security_check_and_workflow_smoke_verify_entra_sql_and_keyless_acs(self) -> None:
         sec = _read("deploy", "azure", "security_check.sh")
-        self.assertIn("azureADOnlyAuthentication", sec)
+        self.assertIn("azureAdOnlyAuthentication", sec)
         self.assertIn("Communication Email Sender", sec)
         self.assertIn("listKeys", sec)
 
         smoke = _read("deploy", "azure", "smoke_test_workflow.sh")
-        self.assertIn("azureADOnlyAuthentication", smoke)
+        self.assertIn("azureAdOnlyAuthentication", smoke)
         self.assertIn("FIRMAWARE_ACTUATION_ENABLED", smoke)
         self.assertIn("firmaware.agents eval", smoke)
 

@@ -248,14 +248,17 @@ if [[ -n "${sql_server}" ]]; then
 import json, sys
 srv = json.load(sys.stdin)
 admin = srv.get("administrators") or {}
+aad_only = admin.get("azureAdOnlyAuthentication")
+if aad_only is None:
+    aad_only = admin.get("azureADOnlyAuthentication")
 print(
-    admin.get("azureADOnlyAuthentication"),
+    aad_only,
     srv.get("minimalTlsVersion"),
     srv.get("publicNetworkAccess"),
 )' <<<"${sql_json}")"
   check "$([[ "${sql_aad_only}" == "True" ]] && echo true || echo false)" \
     "Azure SQL enforces Entra-only authentication (no SQL passwords)" \
-    "Azure SQL azureADOnlyAuthentication is ${sql_aad_only} on ${sql_server}"
+    "Azure SQL azureAdOnlyAuthentication is ${sql_aad_only} on ${sql_server}"
   check "$([[ "${sql_tls}" == "1.2" ]] && echo true || echo false)" \
     "Azure SQL minimum TLS 1.2" \
     "Azure SQL minimalTlsVersion is ${sql_tls} on ${sql_server}"

@@ -37,12 +37,12 @@ fi
 echo "[2] Azure SQL Entra-only posture"
 if [[ -n "${sql_server}" ]]; then
   aad_only="$(az sql server show -n "${sql_server}" -g "${rg}" \
-    --query "administrators.azureADOnlyAuthentication" -o tsv)"
+    --query "administrators.azureAdOnlyAuthentication" -o tsv)"
   if [[ "${aad_only}" != "true" ]]; then
-    echo "  FAIL: ${sql_server} does not enforce azureADOnlyAuthentication=true" >&2
+    echo "  FAIL: ${sql_server} does not enforce azureAdOnlyAuthentication=true (got '${aad_only}')" >&2
     exit 1
   fi
-  echo "  pass: ${sql_server} enforces azureADOnlyAuthentication=true"
+  echo "  pass: ${sql_server} enforces azureAdOnlyAuthentication=true"
 else
   echo "  skipped: AZURE_WORKFLOW_SQL_SERVER unset"
 fi
