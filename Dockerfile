@@ -139,9 +139,12 @@ USER root
 # Microsoft ODBC Driver 18 for Entra-only Azure SQL Serverless connections via
 # pyodbc. Installed only in the `app` stage (never in `runtime` or `azureml`),
 # using Microsoft's official packages-microsoft-prod.deb (carries the current
-# Debian 13/2025 signing key) and purging `curl` immediately afterwards.
+# Debian 13/2025 signing key). `libgssapi-krb5-2` and `libcurl4t64` are marked
+# manually installed because libmsodbcsql18 dynamically links against both
+# without listing them in its Debian Depends, so purging `curl` with
+# `--auto-remove` would otherwise uninstall them and break dlopen at runtime.
 RUN apt-get update \
-    && apt-get install --no-install-recommends --yes curl unixodbc \
+    && apt-get install --no-install-recommends --yes curl unixodbc libgssapi-krb5-2 libcurl4t64 \
     && . /etc/os-release \
     && curl -fsSL "https://packages.microsoft.com/config/debian/${VERSION_ID}/packages-microsoft-prod.deb" \
          -o /tmp/packages-microsoft-prod.deb \
@@ -153,13 +156,14 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # The same build-time guard the azureml stage uses, for the same reason: a
-# missing extra should fail here, in seconds, rather than as a container that
-# rolls out and then fails its readiness probe.
+# missing extra or shared library should fail here, in seconds, rather than as
+# a container that rolls out and fails when a user opens the page.
 #
 # Every runtime surface is verified: streamlit (UI), azure.identity (ADLS/Search/
 # Foundry/SQL/ACS auth), langgraph (Decision Briefing Agent), pyodbc (Azure SQL),
-# and azure.communication.email (keyless ACS notifications).
-RUN python -c "import streamlit, azure.identity, langgraph, pyodbc, azure.communication.email" \
+# azure.communication.email (keyless ACS notifications), plus dlopen() on
+# libmsodbcsql18 to guarantee zero missing shared libraries.
+RUN python -c "import streamlit, azure.identity, langgraph, pyodbc, azure.communication.email, ctypes, glob; libs = glob.glob('/opt/microsoft/msodbcsql18/lib64/libmsodbcsql-*.so.*'); assert libs, 'msodbcsql18 .so missing'; ctypes.CDLL(libs[0]); print('msodbcsql18 dlopen OK:', libs[0])" \
     || (echo "build this target with --build-arg PIP_EXTRAS=app,azure,agents,azure-workflow" >&2; exit 1)
 
 # app.py resolves DEMO_DIR relative to its own file, so demo/ has to sit beside

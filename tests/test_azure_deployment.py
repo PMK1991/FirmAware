@@ -1579,6 +1579,9 @@ class AzureWorkflowTests(unittest.TestCase):
 
         dockerfile_app = _read("Dockerfile").split("FROM runtime AS app")[1]
         self.assertIn("msodbcsql18", dockerfile_app)
+        self.assertIn("libgssapi-krb5-2", dockerfile_app)
+        self.assertIn("libcurl4t64", dockerfile_app)
+        self.assertIn("ctypes.CDLL", dockerfile_app)
         self.assertIn("langgraph", dockerfile_app)
         self.assertIn("pyodbc", dockerfile_app)
         self.assertIn("azure.communication.email", dockerfile_app)
