@@ -177,17 +177,32 @@ def resolve_workflow_posture() -> tuple[str, str | None, str | None]:
 
 
 def resolve_workflow_store(effective_mode: str):
-    """Open the configured workflow store lazily, without creating files in readonly mode."""
+    """Open the configured workflow store lazily, degrading gracefully if unavailable."""
     uri = os.getenv("FIRMAWARE_WORKFLOW_DB_URI", "").strip()
     if not uri:
-        return None
+        return None, None
     if effective_mode == "readonly" and uri.startswith("sqlite:///") and uri != "sqlite:///:memory:":
         db_path = Path(uri.removeprefix("sqlite:///"))
         if not db_path.is_file():
-            return None
+            return None, None
+    if uri.startswith("azuresql://") and importlib.util.find_spec("pyodbc") is None:
+        if effective_mode == "operator":
+            return (
+                None,
+                (
+                    "Workflow database unavailable: pyodbc (`firmaware[azure-workflow]`) "
+                    "is not installed in this image."
+                ),
+            )
+        return None, None
     from firmaware.agents.store import store_from_uri
 
-    return store_from_uri(uri)
+    try:
+        return store_from_uri(uri), None
+    except Exception as exc:  # noqa: BLE001 - degrade gracefully rather than crashing the page
+        if effective_mode == "operator":
+            return None, f"Workflow database unavailable ({type(exc).__name__}: {exc})."
+        return None, None
 
 st.set_page_config(
     page_title="FirmAware",
@@ -1314,10 +1329,12 @@ st.markdown(
 )
 
 workflow_mode, workflow_actor, workflow_warning = resolve_workflow_posture()
-workflow_store = resolve_workflow_store(workflow_mode)
+workflow_store, workflow_store_warning = resolve_workflow_store(workflow_mode)
 
 if workflow_warning:
     st.warning(workflow_warning)
+if workflow_store_warning:
+    st.warning(workflow_store_warning)
 
 st.sidebar.markdown("**Source**")
 st.sidebar.code(selected_run, language=None)
