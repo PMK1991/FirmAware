@@ -61,6 +61,12 @@ CVE-2026-53995
 # server and uses MLflow strictly as a client against AML's managed tracking
 # server via Entra ID. Fixed in 3.15.0, beyond the hard mlflow==2.22.5 pin.
 CVE-2026-69148
+# Added 2026-12-26: authorization bypass via writable mlflow.artifactLocation
+# trace tag on mlflow-skinny 3.13.0 (pulled into the app image by
+# azureml-mlflow==1.62.0.post5, which caps mlflow-skinny<=3.13.0; fixed in
+# 3.18.0). Neither image runs an MLflow tracking server or enables MLflow
+# tracing, and app.py never imports mlflow.
+CVE-2026-150441
 
 # --- mlflow 2.22.5: command / code execution in the server and model serving -
 # Reached through `mlflow models serve` and the recipe/deployment entrypoints.
