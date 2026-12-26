@@ -78,3 +78,34 @@ variable "evidence_env" {
     error_message = "evidence_env carries FIRMAWARE_* settings only; credentials come from the managed identity, never from here."
   }
 }
+
+variable "workflow_mode" {
+  type        = string
+  default     = "readonly"
+  description = "UI write posture: readonly (public/demo default) or operator (requires Container Apps Entra Easy Auth)."
+
+  validation {
+    condition     = contains(["readonly", "operator"], var.workflow_mode)
+    error_message = "workflow_mode must be readonly or operator."
+  }
+}
+
+variable "entra_auth_enabled" {
+  type        = bool
+  default     = false
+  description = "Whether Container Apps built-in Entra ID authentication is enabled on this app. Required before workflow_mode can be set to operator."
+}
+
+variable "workflow_env" {
+  type        = map(string)
+  default     = {}
+  description = "Workflow-layer settings (Entra-only SQL URI, keyless ACS endpoint, actuation guardrails) passed to the app. Endpoints and policy flags only; never keys or passwords."
+
+  validation {
+    condition = alltrue([
+      for name in keys(var.workflow_env) :
+      startswith(name, "FIRMAWARE_") && !can(regex("(KEY|PASSWORD|SECRET|TOKEN)", upper(name)))
+    ])
+    error_message = "workflow_env carries non-secret FIRMAWARE_* settings only; SQL and ACS authenticate via Managed Identity."
+  }
+}

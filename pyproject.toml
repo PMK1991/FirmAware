@@ -112,6 +112,20 @@ dev = [
 rag = [
   "pdfplumber==0.11.10",
 ]
+# The cyclic Decision Briefing Agent uses LangGraph's StateGraph; the linear
+# Assessment Orchestrator stays plain Python. Isolated in its own extra so the
+# public `app` image and AML `train` image never carry graph-orchestration deps.
+agents = [
+  "langgraph>=1.0,<2",
+]
+# Keyless Azure workflow persistence (Azure SQL Serverless via Entra token) and
+# outbound email (Azure Communication Services via Managed Identity). Separate
+# from `azure` so the read-only app and AML training images do not pull ODBC or
+# ACS clients until operator workflow mode is enabled.
+azure-workflow = [
+  "azure-communication-email>=1.0,<2",
+  "pyodbc>=5.1,<6",
+]
 notebooks = [
   "ipykernel>=6.29,<7",
   "jupyterlab>=4.3,<5",

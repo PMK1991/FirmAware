@@ -180,6 +180,21 @@ resource "azurerm_container_app" "this" {
         }
       }
 
+      env {
+        name  = "FIRMAWARE_WORKFLOW_MODE"
+        value = var.workflow_mode
+      }
+
+      # Workflow endpoints and guardrail flags (Entra-only SQL URI, keyless ACS
+      # endpoint, actuation kill-switch). Never holds keys or passwords.
+      dynamic "env" {
+        for_each = var.workflow_env
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+
       # Streamlit's own health endpoint, not `/`.
       #
       # `/` returns Streamlit's bootstrap HTML before the app script has run, so
@@ -229,6 +244,11 @@ resource "azurerm_container_app" "this" {
     precondition {
       condition     = can(regex("@sha256:[0-9a-f]{64}$", var.image))
       error_message = "image must be digest-pinned (<registry>/<repo>@sha256:...): a tag can be moved between the plan and the apply."
+    }
+
+    precondition {
+      condition     = var.workflow_mode != "operator" || var.entra_auth_enabled
+      error_message = "workflow_mode = \"operator\" requires Container Apps Entra ID authentication (entra_auth_enabled = true); public apps must stay readonly."
     }
   }
 }

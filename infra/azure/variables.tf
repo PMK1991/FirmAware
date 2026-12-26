@@ -330,3 +330,58 @@ variable "evidence_embedding_model" {
   default     = "text-embedding-3-small"
   description = "The deployment that embeds the corpus and queries; must match the one the live index was built with."
 }
+
+# --- agentic workflow layer (Phase A4) ----------------------------------------
+
+variable "workflow_enabled" {
+  type        = bool
+  default     = false
+  description = "Provision Entra-only Azure SQL Serverless and keyless ACS Email for the Agentic Workflow layer."
+}
+
+variable "workflow_mode" {
+  type        = string
+  default     = "readonly"
+  description = "Container App workflow UI posture: readonly (default for public apps) or operator (requires app_entra_auth_enabled = true)."
+
+  validation {
+    condition     = contains(["readonly", "operator"], var.workflow_mode)
+    error_message = "workflow_mode must be readonly or operator."
+  }
+}
+
+variable "app_entra_auth_enabled" {
+  type        = bool
+  default     = false
+  description = "Set true only when Container Apps built-in Entra ID authentication (Easy Auth) is configured."
+}
+
+variable "workflow_actuation_enabled" {
+  type        = bool
+  default     = false
+  description = "Kill switch for external ACS email dispatch. Defaults to false so briefings never leave the boundary until explicitly enabled."
+}
+
+variable "workflow_allowed_recipient_domains" {
+  type        = list(string)
+  default     = []
+  description = "Allowlisted email domains permitted to receive external approval briefings when workflow_actuation_enabled = true."
+}
+
+variable "workflow_sql_admin_login" {
+  type        = string
+  default     = null
+  description = "Entra ID login name for SQL Server Entra-only administrator (defaults to CI identity name)."
+}
+
+variable "workflow_sql_admin_object_id" {
+  type        = string
+  default     = null
+  description = "Entra ID object ID for SQL Server Entra-only administrator (defaults to CI identity principal ID)."
+}
+
+variable "workflow_acs_data_location" {
+  type        = string
+  default     = "United States"
+  description = "Data residency location for Azure Communication Services."
+}

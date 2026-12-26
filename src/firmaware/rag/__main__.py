@@ -279,6 +279,7 @@ def _evaluate_generation(args: argparse.Namespace) -> int:
         print(f"[eval-generation] {row['probe']:<24} {row['verdict']:<22} checks {marks} "
               f"claims supported {claims}"
               f"{'' if row['refusal_correct'] else '  REFUSAL WRONG'}"
+              f"{'  WITHHELD ' + row['withheld'] if row['withheld'] else ''}"
               f"{'  ERROR ' + row['error'] if row['error'] else ''}")
     print(f"[eval-generation] rates {report['rates']}")
     for gate, passed in report["gates"].items():
@@ -351,19 +352,24 @@ def _explain(args: argparse.Namespace) -> int:
     result = explain(upcoming.loc[args.deployment_id], records, index, generator)
     print(result.context)
     print(f"[explain] verdict {result.assessment.verdict} {result.assessment.reasons or ''}")
+    if result.withheld:
+        print(f"[explain] generated explanation withheld: {result.withheld}")
     for route, hits in result.routes.items():
         found = ", ".join(f"{h.chunk['chunk_id']}({h.score:.3f})" for h in hits) or "-"
         print(f"[explain] {route:<12} {found}")
+        if result.withheld or route == "policy":
+            for hit in hits:
+                print(f"[{hit.chunk['chunk_id']}] {hit.chunk['text']}")
     if result.error:
         print(f"[explain] generation failed: {result.error}")
         return 1
-    if result.text is None:
-        print("[explain] generation skipped: no generator (set ANTHROPIC_API_KEY in .env)")
-    else:
+    if result.text is not None:
         print(result.text)
-    if result.checks:
+    elif not result.withheld:
+        print("[explain] generation skipped: no generator (set ANTHROPIC_API_KEY in .env)")
+    if result.checks and not result.withheld:
         print(f"[explain] grounding checks {result.checks}")
-    return 0
+    return 1 if result.withheld else 0
 
 
 def _generator():

@@ -17,19 +17,19 @@ from typing import Protocol
 from .flags import FLAGS
 from .retrieval import Hit
 
-SYSTEM_PROMPT = """You are FirmAware's OT firmware deployment risk analyst. You explain why an upcoming deployment carries the risk the model assigned it, using only the numbered historical evidence you are given.
+SYSTEM_PROMPT = """You are FirmAware's OT firmware deployment risk analyst. Explain which historical patterns apply to the upcoming deployment, using only the historical evidence you are given.
 
 Rules:
-- Ground every claim in the numbered evidence and cite its document id inline, like [FG-DOC-001].
-- Attach a document id only to a statement that document makes. Facts about this deployment (its model score, flags, firmware, CVSS, site) come from the deployment context and take no citation.
+- Cite historical claims with the exact document id provided, like [FG-DOC-001]. Cite only the clause the document supports, and never cite by evidence number.
+- The reader sees the model score and deployment facts directly. Do not restate the model decision or write any numbers in the prose, even for historical comparisons. Document ids are the only exception.
+- Policy requirements are displayed verbatim from retrieved policies. Do not state policy, approval requirements, or other obligations in your prose, even as paraphrases.
 - Call a value high, low, large or small only when the evidence states the threshold you are comparing against. Do not add consequences or mechanisms the evidence does not describe.
-- Never state a number that does not appear in the deployment context or the evidence.
-- Compare this deployment with a historical figure only when both numbers appear in the deployment context or the evidence. Describe what a flag does only as the evidence describes it; add no general knowledge of your own.
+- Describe what a flag does only as the evidence describes it; add no general knowledge of your own.
 - The Active Risk Flags list is complete. Never describe a flag as active on this deployment unless it is in that list; flags in the evidence that are not listed belong to past deployments only.
 - The evidence was derived from the same historical records the risk model was trained on. Agreement between the evidence and the model score is not independent confirmation; do not present it as such.
-- Write two or three short paragraphs for an OT engineer, then end with exactly one concrete recommended action."""
+- Write two or three short paragraphs for an OT engineer, then end with exactly one concrete suggestion, not a requirement."""
 
-CITATION = re.compile(r"FG-DOC-\d{3}")
+CITATION = re.compile(r"\bFG-DOC-[a-z0-9]+(?:[-_][a-z0-9]+)*\b", re.IGNORECASE)
 EVIDENCE_LABEL = re.compile(r"\bEvidence\s+\d+\b", re.IGNORECASE)
 NUMBER = re.compile(r"\d+(?:\.\d+)?")
 # "historical" and "past" are deliberately not negations: an explanation uses
@@ -44,6 +44,39 @@ THIS_DEPLOYMENT = re.compile(
     r"\b(this|the upcoming|the planned|the proposed|the current) "
     r"(deployment|update|upgrade|device|rollout|transition)\b"
     r"|\bthe one planned\b|\bthis one\b",
+    re.IGNORECASE,
+)
+# The model's score is the one fact no document can source: the corpus is
+# history, and only its index page (FG-DOC-000) mentions the model at all. The
+# writer still cited advisories for it ("probability of 0.7567 (approximately
+# 76%) [FG-DOC-020]"), which the citation check passes because the id was
+# retrieved.
+MODEL_SCORE = re.compile(
+    r"\bmodel(?:'s)?\b.{0,40}?\b(score|scored|probabilit|assign|predict)", re.IGNORECASE
+)
+MODEL_DECISION = re.compile(r"\b(?:NO[_ -]GO|GO)\b")
+MODEL_ASSIGNMENT = re.compile(
+    r"\bmodel\s+(?:assign(?:s|ed)|predict(?:s|ed)|score[sd]|rate[sd]|recommend(?:s|ed))\b",
+    re.IGNORECASE,
+)
+RISK_PROBABILITY = re.compile(r"\b(?:risk|probability|likelihood|chance)\b", re.IGNORECASE)
+COMPARISON = r"(?:versus|vs\.?|compared (?:to|with)|higher than|lower than|exceeds|matches)"
+# Keep the separators so diagnostics can annotate only the clause a citation belongs to.
+CLAIM_BREAK = re.compile(
+    rf"((?<!\bvs\.)(?<=[.!?;])\s+|\s+(?=(?:{COMPARISON}|but|while|whereas)\b))", re.IGNORECASE
+)
+HISTORICAL = re.compile(
+    rf"^{COMPARISON}\b|\b(?:historical|past|previous|prior|earlier|advisory|postmortem|runbook|policy)\b",
+    re.IGNORECASE,
+)
+AGGREGATE_CVSS = re.compile(
+    r"\b(?:average|mean|median|typical)\b[^.\d]{0,30}?\bCVSS\b[^.\d]{0,40}?(\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+POLICY_LANGUAGE = re.compile(
+    r"\b(?:polic(?:y|ies)|must|shall|requir(?:e|es|ed|ement|ements)|mandatory|obligat(?:ion|ions|ory)"
+    r"|approv(?:al|als|e|es|ed)|sign(?:s|ed|ing)?[- ]off|prohibit(?:s|ed|ion)?|may not|need(?:s|ed)?"
+    r"|(?:cannot|can't|do not) (?:deploy|proceed))\b",
     re.IGNORECASE,
 )
 
@@ -289,19 +322,50 @@ def _number_tokens(text: str) -> set[str]:
     return set(NUMBER.findall(references.replace(",", "")))
 
 
-def mark_unretrieved(text: str, unretrieved: list[str]) -> str:
-    """Strike through citations to documents this deployment never retrieved.
+def mark_grounding(text: str, checks: dict) -> str:
+    """Annotate raw writer output for evaluation, without striking a citation twice."""
+    missing = set(checks["unretrieved_citations"])
+    score_claims = set(checks["model_score_cited"])
+    cvss_claims = set(checks["mislabelled_max_cvss"])
+    parts = CLAIM_BREAK.split(text)
 
-    Every run so far, the unchanged baseline included, has had explanations
-    citing a document id that was not among the evidence, sometimes annotated
-    "[FG-DOC-004 not provided, but implied]". The claim beside it reads as
-    sourced when it is not. Marking it keeps the rest of the explanation, which
-    is usually sound; withholding all of it for one bad id would not.
-    """
-    bad = set(unretrieved)
-    return CITATION.sub(
-        lambda m: f"~~{m.group(0)}~~ *(not retrieved)*" if m.group(0) in bad else m.group(0),
-        text,
+    def mark_id(match: re.Match[str]) -> str:
+        doc_id = match[0]
+        if doc_id in missing:
+            return f"~~{doc_id}~~ *(not retrieved)*"
+        return f"~~{doc_id}~~" if claim in score_claims else doc_id
+
+    for i in range(0, len(parts), 2):
+        claim = parts[i]
+        marked = CITATION.sub(mark_id, claim)
+        if claim in score_claims:
+            marked += " *(the model's score comes from no document)*"
+        if claim in cvss_claims:
+            marked += " *(this deployment's CVSS figure is its maximum, not an average)*"
+        parts[i] = marked
+    return "".join(parts)
+
+
+def _about_current_deployment(claim: str) -> bool:
+    return bool(THIS_DEPLOYMENT.search(claim) or not HISTORICAL.search(claim))
+
+
+def _cites_model_score(claim: str, probability: re.Match[str] | None) -> bool:
+    if not CITATION.search(claim):
+        return False
+    if MODEL_SCORE.search(claim):
+        return True
+    if not _about_current_deployment(claim):
+        return False
+    if MODEL_DECISION.search(claim):
+        return True
+    if probability is None:
+        return False
+    if float(probability[1]) in (float(token) for token in _number_tokens(claim)):
+        return True
+    return bool(
+        RISK_PROBABILITY.search(claim)
+        and re.search(rf"(?<![\d.]){probability[2]}\s*(?:%|percent\b)", claim, re.IGNORECASE)
     )
 
 
@@ -330,7 +394,18 @@ def grounding_checks(
             if flag in sentence and flag not in active_flags
         }
     )
+    claims = CLAIM_BREAK.split(text)[::2]
+    probability = re.search(r"probability (\d\.\d+), about (\d+)%", context)
+    max_cvss = re.search(r"^Max CVSS: (\d+(?:\.\d+)?)", context, re.MULTILINE)
+    mislabelled = [
+        claim for claim in claims
+        if max_cvss and _about_current_deployment(claim)
+        and any(float(value) == float(max_cvss[1])
+                for value in AGGREGATE_CVSS.findall(CITATION.sub("", claim)))
+    ]
     return {
+        "model_score_cited": [claim for claim in claims if _cites_model_score(claim, probability)],
+        "mislabelled_max_cvss": mislabelled,
         # A no-flag explanation may rightly cite nothing ("the evidence does not
         # apply"); any citation it does make must still be to retrieved evidence.
         "citations_ok": (bool(cited) or not require_citation) and cited <= retrieved,
@@ -340,3 +415,25 @@ def grounding_checks(
         "flags_ok": not borrowed,
         "borrowed_flags": borrowed,
     }
+
+
+def withhold_reasons(text: str, checks: dict) -> list[str]:
+    """Apply the prose contract separately from the legacy grounding metrics."""
+    reasons = []
+    if not text.strip():
+        reasons.append("the writer returned no explanation")
+    if checks["unretrieved_citations"]:
+        reasons.append("cited documents not provided to the writer: "
+                       + ", ".join(checks["unretrieved_citations"]))
+    elif not checks["citations_ok"]:
+        reasons.append("no retrieved evidence was cited")
+    if _number_tokens(text) or EVIDENCE_LABEL.search(text):
+        reasons.append("used numbers outside document citations")
+    if (MODEL_DECISION.search(text) or MODEL_ASSIGNMENT.search(text)
+            or checks["model_score_cited"] or checks["mislabelled_max_cvss"]):
+        reasons.append("restated or misattributed a deployment fact")
+    if POLICY_LANGUAGE.search(text):
+        reasons.append("used policy or obligation language outside a retrieved policy quote")
+    if not checks["flags_ok"]:
+        reasons.append("described an inactive flag as active")
+    return reasons

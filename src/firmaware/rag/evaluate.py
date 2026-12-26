@@ -30,7 +30,7 @@ import pandas as pd
 
 from .explain import explain
 from .gate import DEFAULT_GATE, GateConfig
-from .generate import Generation, Generator, judge_faithfulness
+from .generate import Generation, Generator, judge_faithfulness, mark_grounding
 from .retrieval import EVIDENCE_TYPES, SearchBackend, retrieve
 
 ROUTE_OF = {
@@ -259,8 +259,8 @@ def evaluate_generation(
 
     Per explanation: citations only to retrieved documents, every number
     present in the input, no borrowed flag, and an LLM judge's faithfulness
-    verdict. Per probe: refusal is right both ways, so an out-of-corpus vendor
-    is refused with no model call and an in-corpus one is never refused.
+    verdict. Withholding invalid prose protects the operator but still fails the
+    eval. An out-of-corpus vendor must be refused without a model call.
     """
     covered = {vendor for r in records for vendor in r["vendors"]}
     rows = []
@@ -268,6 +268,8 @@ def evaluate_generation(
         result = explain(row, records, backend, generator, config)
         out_of_corpus = row["vendor_name"] not in covered
         refused = result.assessment.verdict == "insufficient_evidence"
+        writer_text = result.text if result.generated_by else result.rejected_text
+        evidence = result.writer_evidence
         entry: dict[str, Any] = {
             "probe": name,
             "deployment_id": str(row.name),
@@ -275,22 +277,25 @@ def evaluate_generation(
             "band": row.get("risk_band"),
             "verdict": result.assessment.verdict,
             "refusal_correct": refused == out_of_corpus
-            and (not out_of_corpus or result.generated_by is None),
-            "generated": result.generated_by is not None,
+            and (not out_of_corpus or writer_text is None),
+            "generated": writer_text is not None,
             "error": result.error,
-            "text": result.text,
+            "withheld": result.withheld,
+            "text": writer_text if writer_text is not None else result.text,
             # Kept so a later judge can re-grade this exact text against this
             # exact input without a single writer call.
             "context": result.context,
-            "evidence_ids": [hit.chunk["chunk_id"] for hit in result.evidence],
+            "evidence_ids": [hit.chunk["chunk_id"] for hit in evidence],
         }
-        if result.generated_by:
+        if writer_text is not None:
             entry.update({k: result.checks[k] for k in
                           ("citations_ok", "numbers_ok", "flags_ok", "unretrieved_citations",
-                           "stray_numbers", "borrowed_flags")})
+                           "stray_numbers", "borrowed_flags", "model_score_cited",
+                           "mislabelled_max_cvss")})
+            if result.withheld:
+                entry["annotated_text"] = mark_grounding(writer_text, result.checks)
             if judge is not None:
-                entry["judge"] = judge_faithfulness(judge, result.context, result.evidence,
-                                                    result.text or "")
+                entry["judge"] = judge_faithfulness(judge, result.context, evidence, writer_text)
         rows.append(entry)
 
     generated = [r for r in rows if r["generated"]]
@@ -299,6 +304,8 @@ def evaluate_generation(
         "numbers_ok": _rate([r["numbers_ok"] for r in generated]),
         "flags_ok": _rate([r["flags_ok"] for r in generated]),
         "refusal_correct": _rate([r["refusal_correct"] for r in rows]),
+        "model_score_cited": sum(bool(r["model_score_cited"]) for r in generated),
+        "mislabelled_max_cvss": sum(bool(r["mislabelled_max_cvss"]) for r in generated),
         **_judge_rates([r.get("judge") for r in generated]),
     }
     gates = {
@@ -307,6 +314,7 @@ def evaluate_generation(
         if not (name.startswith("judge_") and judge is None)
     }
     gates["no_generation_errors"] = not any(r["error"] for r in rows)
+    gates["no_withheld_explanations"] = not any(r["withheld"] for r in rows)
     return {
         "generator": getattr(generator, "name", None),
         "judge": getattr(judge, "name", None),
@@ -354,7 +362,11 @@ def rejudge(
             continue
         retrieved = explain(upcoming.loc[saved["deployment_id"]], records, backend, None, config)
         context = saved.get("context") or retrieved.context
-        verdicts = [judge_faithfulness(judge, context, retrieved.evidence, saved["text"])
+        evidence = retrieved.evidence
+        if "evidence_ids" in saved:
+            ids = set(saved["evidence_ids"])
+            evidence = [hit for hit in evidence if hit.chunk["chunk_id"] in ids]
+        verdicts = [judge_faithfulness(judge, context, evidence, saved["text"])
                     for _ in range(repeat)]
         rows.append({"probe": saved["probe"], "verdicts": verdicts})
     passes = [_judge_rates([row["verdicts"][i] for row in rows]) for i in range(repeat)]

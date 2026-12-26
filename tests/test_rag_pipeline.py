@@ -7,11 +7,14 @@ import os
 import re
 import unittest
 import urllib.error
+from argparse import Namespace
+from contextlib import redirect_stdout
 from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pandas as pd
 
+from firmaware.rag import __main__ as rag_cli
 from firmaware.rag.evaluate import (
     evaluate,
     evaluate_generation,
@@ -28,7 +31,7 @@ from firmaware.rag.generate import (
     generator_from_env,
     grounding_checks,
     judge_faithfulness,
-    mark_unretrieved,
+    mark_grounding,
 )
 from firmaware.rag.retrieval import Hit, LocalIndex, build_query, retrieve
 from tests.test_schema import make_training_frame
@@ -236,9 +239,10 @@ class ExplainTests(unittest.TestCase):
         self.assertTrue(result.checks["citations_ok"])
 
     def test_a_flagless_deployment_is_told_the_evidence_does_not_explain_it(self) -> None:
-        generator = CountingGenerator()
+        generator = CountingGenerator("The evidence does not explain the model score.")
         result = explain(_row(active_flags=[]), RECORDS, self.index, generator)
         self.assertEqual(result.assessment.verdict, "no_flag_evidence")
+        self.assertEqual(result.text, generator.text)
         self.assertIn(NO_FLAG_INSTRUCTION, generator.last_user)
         flagged = CountingGenerator()
         explain(_row(), RECORDS, self.index, flagged)
@@ -259,6 +263,7 @@ class ExplainTests(unittest.TestCase):
         context = explain(_row(version_jump_magnitude=1.0), RECORDS, self.index, None).context
         self.assertIn("Major version: 4 -> 5\n", context)
         self.assertIn("Version jump magnitude: 1.0 (not the major_version_jump flag)", context)
+        self.assertIn("(the highest among its CVEs, not an average)", context)
 
     def test_a_failed_call_is_an_error_not_an_explanation(self) -> None:
         class Refusing:
@@ -279,9 +284,59 @@ class ExplainTests(unittest.TestCase):
         self.assertEqual(result.assessment.verdict, "concern_found")
         self.assertIsNone(result.text)
 
+    def test_only_document_ids_given_to_the_writer_can_be_cited(self) -> None:
+        for doc_id in ("FG-DOC-013", "FG-DOC-0010", "FG-DOC-008"):
+            with self.subTest(doc_id=doc_id):
+                writer = CountingGenerator(f"Kernel changes drove rollbacks [{doc_id}].")
+                result = explain(_row(), RECORDS, self.index, writer)
+                self.assertIsNone(result.text)
+                self.assertIsNone(result.generated_by)
+                self.assertEqual(result.checks["unretrieved_citations"], [doc_id])
+                self.assertIn(doc_id, result.withheld)
+                self.assertNotIn("FG-DOC-008", writer.last_user)
+                self.assertIn("## Exception Process\nAsk.", result.routes["policy"][0].chunk["text"])
+
+    def test_known_numbers_and_invented_requirements_are_not_rendered_as_prose(self) -> None:
+        row = _row(risk_probability=0.7567, risk_prediction="NO_GO", risk_band="HIGH")
+        cases = [
+            ("This deployment has a 76% probability of failure [FG-DOC-001].", "used numbers"),
+            ("A senior engineer must sign off for this deployment [FG-DOC-001].", "obligation"),
+        ]
+        for text, reason in cases:
+            with self.subTest(text=text):
+                result = explain(row, RECORDS, self.index, CountingGenerator(text))
+                self.assertIsNone(result.text)
+                self.assertIn(reason, result.withheld)
+                self.assertTrue(result.checks["citations_ok"] and result.checks["numbers_ok"])
+                self.assertIn("Model score: HIGH / NO_GO (probability 0.7567, about 76%)", result.context)
+                self.assertIn("Active Risk Flags: kernel_touched", result.context)
+
+    def test_cli_withholds_raw_prose_and_prints_retrieved_evidence(self) -> None:
+        row = _row(risk_probability=0.7567)
+        writer = CountingGenerator("This deployment has a 76% probability of failure [FG-DOC-013].")
+        args = Namespace(corpus=None, upcoming=None, scores=None, deployment_id=row.name,
+                         no_generate=False)
+        with (
+            patch.object(rag_cli, "_missing", return_value=None),
+            patch.object(rag_cli, "_runtime", return_value=(RECORDS, self.index, row.to_frame().T)),
+            patch.object(rag_cli, "_generator", return_value=writer),
+            redirect_stdout(io.StringIO()) as stdout,
+        ):
+            self.assertEqual(rag_cli._explain(args), 1)
+        output = stdout.getvalue()
+        self.assertIn("generated explanation withheld", output)
+        self.assertIn("Max CVSS: 7.9", output)
+        self.assertIn("Siemens PLC kernel rollback", output)
+        self.assertIn("## Exception Process\nAsk.", output)
+        self.assertNotIn(writer.text, output)
+
 
 GROUNDING_HITS = [
     Hit({"doc_id": "FG-DOC-001", "text": "400 rollbacks with kernel_touched at CVSS 4.61."},
+        0.9, "evidence")
+]
+SCORE_HITS = [
+    Hit({"doc_id": "FG-DOC-020", "text": "Historical failure rate was 58%, with an average CVSS of 6.4."},
         0.9, "evidence")
 ]
 
@@ -423,6 +478,15 @@ class GenerationEvalTests(unittest.TestCase):
         self.assertFalse(report["gates"]["judge_claim_precision"])
         self.assertFalse(report["passed"])
 
+    def test_a_withheld_response_still_fails_eval_even_if_its_citation_exists(self) -> None:
+        writer = CountingGenerator("Senior engineer approval is mandatory [FG-DOC-001].")
+        report = evaluate_generation(RECORDS, self.index, self.upcoming, writer)
+        self.assertTrue(report["gates"]["citations_ok"])
+        self.assertFalse(report["gates"]["no_withheld_explanations"])
+        self.assertFalse(report["passed"])
+        refused = [row for row in report["results"] if row["withheld"]]
+        self.assertTrue(refused and all(row["text"] == writer.text for row in refused))
+
     def test_rejudge_regrades_saved_text_without_the_writer(self) -> None:
         writer = CountingGenerator("Kernel changes drove rollbacks [FG-DOC-001].")
         judge = ScriptedJudge('{"claims": [{"claim": "k", "verdict": "supported"}]}')
@@ -446,23 +510,84 @@ class CitationRuleTests(unittest.TestCase):
         self.assertFalse(stray["citations_ok"])
 
 
-class MarkUnretrievedTests(unittest.TestCase):
+class GroundingAnnotationTests(unittest.TestCase):
     def test_only_unretrieved_citations_are_struck(self) -> None:
-        text = "Timeouts recur [FG-DOC-002, FG-DOC-005] and [FG-DOC-005 not provided]."
-        marked = mark_unretrieved(text, ["FG-DOC-005"])
+        text = "Timeouts recur [FG-DOC-001, FG-DOC-005] and [FG-DOC-005 not provided]."
+        marked = mark_grounding(text, grounding_checks(text, GROUNDING_HITS, "", []))
         self.assertEqual(
             marked,
-            "Timeouts recur [FG-DOC-002, ~~FG-DOC-005~~ *(not retrieved)*] and "
+            "Timeouts recur [FG-DOC-001, ~~FG-DOC-005~~ *(not retrieved)*] and "
             "[~~FG-DOC-005~~ *(not retrieved)* not provided].",
         )
 
     def test_a_fully_grounded_text_is_unchanged(self) -> None:
         text = "Kernel rollbacks [FG-DOC-001]."
-        self.assertEqual(mark_unretrieved(text, []), text)
+        self.assertEqual(mark_grounding(text, grounding_checks(text, GROUNDING_HITS, "", [])), text)
 
 
 class GroundingCheckTests(unittest.TestCase):
     """Each check fires on the defect it names before its silence means anything."""
+
+    # UPC_00023 as Llama wrote it on 2026-10-24: every existing check passed it.
+    MISATTRIBUTED = (
+        "The deployment has been assigned a HIGH/NO_GO model score with a probability "
+        "of 0.7567 (approximately 76%) [FG-DOC-020]. While the average CVSS score for "
+        "this deployment is 6.4, which is higher than the 4.46 in [FG-DOC-020], caution holds."
+    )
+    SCORE_CONTEXT = (
+        "Max CVSS: 6.4 (the highest among its CVEs, not an average)\n"
+        "Model score: HIGH / NO_GO (probability 0.7567, about 76%)"
+    )
+
+    def test_a_document_cited_for_the_model_score_is_caught(self) -> None:
+        checks = grounding_checks(self.MISATTRIBUTED, SCORE_HITS, self.SCORE_CONTEXT, [])
+        self.assertEqual(len(checks["model_score_cited"]), 1)
+        self.assertIn("0.7567", checks["model_score_cited"][0])
+
+    def test_max_cvss_restated_as_an_average_is_caught(self) -> None:
+        checks = grounding_checks(self.MISATTRIBUTED, SCORE_HITS, self.SCORE_CONTEXT, [])
+        self.assertEqual(len(checks["mislabelled_max_cvss"]), 1)
+        self.assertIn("average CVSS score for this deployment is 6.4",
+                      checks["mislabelled_max_cvss"][0])
+
+    def test_correct_comparisons_and_uncited_scores_pass(self) -> None:
+        """The prompt asks for comparisons with historical figures, which rightly
+        carry a document id; only the model's score and the label are at issue."""
+        text = ("The model assigned HIGH / NO_GO, about 76%. Its max CVSS of 6.4 exceeds "
+                "the 4.46 average CVSS of past failures [FG-DOC-020].")
+        checks = grounding_checks(text, SCORE_HITS, self.SCORE_CONTEXT, [])
+        self.assertEqual(checks["model_score_cited"], [])
+        self.assertEqual(checks["mislabelled_max_cvss"], [])
+
+    def test_a_cited_percentage_risk_without_model_wording_is_caught(self) -> None:
+        text = "This deployment has a 76% probability of failure [FG-DOC-020]."
+        checks = grounding_checks(text, SCORE_HITS, self.SCORE_CONTEXT, [])
+        self.assertEqual(checks["model_score_cited"], [text])
+
+    def test_a_citation_on_a_historical_comparison_is_not_misattributed(self) -> None:
+        text = ("The model predicts a 76% failure probability, versus the 58% historical failure "
+                "rate [FG-DOC-020]. The advisory reports an average CVSS of 6.4 for historical "
+                "deployments [FG-DOC-020].")
+        checks = grounding_checks(text, SCORE_HITS, self.SCORE_CONTEXT, [])
+        self.assertEqual(checks["model_score_cited"], [])
+        self.assertEqual(checks["mislabelled_max_cvss"], [])
+        self.assertEqual(mark_grounding(text, checks), text)
+
+    def test_misattributed_sentences_are_marked_not_removed(self) -> None:
+        checks = grounding_checks(self.MISATTRIBUTED, SCORE_HITS, self.SCORE_CONTEXT, [])
+        marked = mark_grounding(self.MISATTRIBUTED, checks)
+        self.assertIn("(approximately 76%) [~~FG-DOC-020~~]. *(the model's score comes from no "
+                      "document)*", marked)
+        self.assertIn("*(this deployment's CVSS figure is its maximum, not an average)*", marked)
+        self.assertIn("the 4.46 in [FG-DOC-020]", marked)  # the sound citation is kept
+
+    def test_overlapping_warnings_mark_each_problem_without_a_double_strikethrough(self) -> None:
+        text = "This deployment is NO_GO and its average CVSS is 6.40 [FG-DOC-999]."
+        checks = grounding_checks(text, SCORE_HITS, self.SCORE_CONTEXT, [])
+        marked = mark_grounding(text, checks)
+        self.assertIn("[~~FG-DOC-999~~ *(not retrieved)*]", marked)
+        self.assertIn("*(the model's score comes from no document)*", marked)
+        self.assertIn("*(this deployment's CVSS figure is its maximum, not an average)*", marked)
 
     def test_clean_text_passes(self) -> None:
         text = "Kernel changes drove 400 rollbacks [FG-DOC-001]. kernel_touched is active at CVSS 7.9."
