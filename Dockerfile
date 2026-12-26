@@ -138,17 +138,18 @@ USER root
 
 # Microsoft ODBC Driver 18 for Entra-only Azure SQL Serverless connections via
 # pyodbc. Installed only in the `app` stage (never in `runtime` or `azureml`),
-# and `curl`/`gnupg` are purged immediately afterwards to keep attack surface minimal.
+# using Microsoft's official packages-microsoft-prod.deb (carries the current
+# Debian 13/2025 signing key) and purging `curl` immediately afterwards.
 RUN apt-get update \
-    && apt-get install --no-install-recommends --yes curl gnupg unixodbc \
-    && curl -fsSL https://packages.microsoft.com/keys/microsoft.asc \
-         | gpg --dearmor -o /usr/share/keyrings/microsoft-prod.gpg \
+    && apt-get install --no-install-recommends --yes curl unixodbc \
     && . /etc/os-release \
-    && curl -fsSL "https://packages.microsoft.com/config/debian/${VERSION_ID}/prod.list" \
-         -o /etc/apt/sources.list.d/microsoft-prod.list \
+    && curl -fsSL "https://packages.microsoft.com/config/debian/${VERSION_ID}/packages-microsoft-prod.deb" \
+         -o /tmp/packages-microsoft-prod.deb \
+    && dpkg -i /tmp/packages-microsoft-prod.deb \
+    && rm -f /tmp/packages-microsoft-prod.deb \
     && apt-get update \
     && ACCEPT_EULA=Y apt-get install --no-install-recommends --yes msodbcsql18 \
-    && apt-get purge --yes --auto-remove curl gnupg \
+    && apt-get purge --yes --auto-remove curl \
     && rm -rf /var/lib/apt/lists/*
 
 # The same build-time guard the azureml stage uses, for the same reason: a

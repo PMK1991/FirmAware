@@ -45,10 +45,10 @@ if ! odbcinst -q -d -n "ODBC Driver 18 for SQL Server" >/dev/null 2>&1; then
   echo "[init-workflow-db] installing Microsoft ODBC Driver 18 on runner"
   # shellcheck disable=SC1091
   . /etc/os-release
-  curl -fsSL https://packages.microsoft.com/keys/microsoft.asc \
-    | sudo gpg --dearmor -o /usr/share/keyrings/microsoft-prod.gpg
-  curl -fsSL "https://packages.microsoft.com/config/ubuntu/${VERSION_ID}/prod.list" \
-    | sudo tee /etc/apt/sources.list.d/microsoft-prod.list >/dev/null
+  curl -fsSL "https://packages.microsoft.com/config/ubuntu/${VERSION_ID}/packages-microsoft-prod.deb" \
+    -o /tmp/packages-microsoft-prod.deb
+  sudo dpkg -i /tmp/packages-microsoft-prod.deb
+  rm -f /tmp/packages-microsoft-prod.deb
   sudo apt-get update -qq
   sudo ACCEPT_EULA=Y apt-get install -y -qq msodbcsql18 unixodbc
 fi
