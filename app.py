@@ -132,12 +132,23 @@ def _request_headers() -> dict[str, str]:
         return {}
 
 
+def _is_loopback_host(host: str) -> bool:
+    normalized = host.strip().lower()
+    return (
+        normalized in {"localhost", "127.0.0.1", "[::1]"}
+        or normalized.startswith(("localhost:", "127.0.0.1:", "[::1]:"))
+    )
+
+
 def resolve_workflow_posture() -> tuple[str, str | None, str | None]:
     """Resolve effective workflow mode (`readonly` | `operator`), Entra actor, and warning.
 
     Fails closed: requesting `FIRMAWARE_WORKFLOW_MODE=operator` without
     Container Apps Entra ID Easy Auth headers (`X-MS-CLIENT-PRINCIPAL-NAME` or
     `X-MS-CLIENT-PRINCIPAL-ID`) downgrades to `readonly` with zero write controls.
+    For local developer testing on loopback only, `FIRMAWARE_LOCAL_DEV_ACTOR`
+    is accepted strictly when the request Host is localhost/127.0.0.1 and the
+    process is not running inside Azure Container Apps.
     """
     requested = os.getenv("FIRMAWARE_WORKFLOW_MODE", "readonly").strip().lower()
     if requested != "operator":
@@ -150,6 +161,10 @@ def resolve_workflow_posture() -> tuple[str, str | None, str | None]:
         or None
     )
     if not actor:
+        local_actor = os.getenv("FIRMAWARE_LOCAL_DEV_ACTOR", "").strip()
+        in_container_app = bool(os.getenv("CONTAINER_APP_NAME", "").strip())
+        if local_actor and not in_container_app and _is_loopback_host(headers.get("host", "")):
+            return "operator", f"{local_actor} (local)", None
         return (
             "readonly",
             None,
