@@ -720,6 +720,35 @@ class AppTests(unittest.TestCase):
                 self.picker(page, "Select a deployment").set_value("deployment-0001").run()
                 self.assertEqual([b.label for b in page.button], [])
 
+    def test_local_dev_actor_works_only_on_loopback_and_never_on_remote_host(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            environment = build_fixture(root)
+            db_uri, _ = self._seed_workflow_db(root / "workflow.db")
+            environment.update(
+                {
+                    "FIRMAWARE_WORKFLOW_MODE": "operator",
+                    "FIRMAWARE_WORKFLOW_DB_URI": db_uri,
+                    "FIRMAWARE_LOCAL_DEV_ACTOR": "dev@local",
+                    "FIRMAWARE_CORPUS_DIR": str(root / "no-corpus"),
+                }
+            )
+            # Remote host must ignore FIRMAWARE_LOCAL_DEV_ACTOR and fail closed
+            with patch("streamlit.context") as mock_ctx:
+                mock_ctx.headers = {"Host": "ca-firmaware-dev.azurecontainerapps.io"}
+                page = self.start(environment)
+                self.assertNotIn("Approval Queue", page.radio[0].options)
+                self.assertTrue(
+                    any("Downgraded to read-only mode" in w.value for w in page.warning)
+                )
+
+            # Loopback localhost unlocks operator mode for local developer testing
+            with patch("streamlit.context") as mock_ctx:
+                mock_ctx.headers = {"Host": "localhost:8501"}
+                page = self.start(environment)
+                self.assertEqual(page.exception, [])
+                self.assertIn("Approval Queue", page.radio[0].options)
+
     def test_authenticated_operator_briefing_button_appears_only_on_caution(self) -> None:
         from firmaware.agents.contracts import (
             CheckerAssessment,
