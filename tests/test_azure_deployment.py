@@ -1543,6 +1543,26 @@ class AzureWorkflowTests(unittest.TestCase):
         self.assertIn("FIRMAWARE_ACTUATION_ENABLED", smoke)
         self.assertIn("firmaware.agents eval", smoke)
 
+    def test_dev_enables_workflow_infra_and_wires_live_security_checks(self) -> None:
+        dev_tfvars = _read("infra", "azure", "envs", "dev.tfvars")
+        self.assertIn("workflow_enabled = true", dev_tfvars)
+
+        wf_tf = _read("infra", "azure", "modules", "workflow", "main.tf")
+        role_block = wf_tf.split('resource "azurerm_role_definition" "acs_email_sender"')[1]
+        role_block = role_block.split('\nresource "')[0]
+        self.assertIn("scope       = var.resource_group_id", role_block)
+        self.assertIn("assignable_scopes = [var.resource_group_id]", role_block)
+
+        assign_block = wf_tf.split('resource "azurerm_role_assignment" "app_acs_email_sender"')[1]
+        self.assertIn("scope              = azurerm_communication_service.this.id", assign_block)
+
+        deploy_dev = _read(".github", "workflows", "azure-deploy-dev.yaml")
+        self.assertIn("AZURE_WORKFLOW_SQL_SERVER:", deploy_dev)
+        self.assertIn("FIRMAWARE_WORKFLOW_ENABLED:", deploy_dev)
+
+        smoke_app = _read("deploy", "azure", "smoke_test_app.sh")
+        self.assertIn("Communication Email Sender", smoke_app)
+
 
 if __name__ == "__main__":
     unittest.main()

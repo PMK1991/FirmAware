@@ -214,11 +214,11 @@ module "workflow" {
   env                        = var.env
   location                   = var.location
   resource_group_name        = module.foundation.resource_group_name
+  resource_group_id          = module.foundation.resource_group_id
   unique_suffix              = var.unique_suffix
   tags                       = local.tags
   network_isolation          = var.network_isolation
   log_analytics_workspace_id = module.foundation.log_analytics_workspace_id
-  log_retention_days         = var.log_retention_days
   sql_admin_login            = coalesce(var.workflow_sql_admin_login, local.cicd_identity_name)
   sql_admin_object_id        = coalesce(var.workflow_sql_admin_object_id, module.identity.cicd_identity_principal_id)
   app_principal_id           = module.identity.app_identity_principal_id

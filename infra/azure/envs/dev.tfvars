@@ -98,3 +98,9 @@ foundry_models = {
   "text-embedding-3-small" = { format = "OpenAI", version = "1", capacity = 100 }
   "gpt-oss-120b"           = { format = "OpenAI-OSS", version = "1", capacity = 50 }
 }
+
+# Agentic workflow layer (Phase A4): provisions Entra-only Azure SQL Serverless
+# (auto-pause 60m, zero SQL passwords) and keyless ACS Email. Keeps the public
+# page strictly read-only (`workflow_mode = "readonly"`) and external email
+# blocked (`workflow_actuation_enabled = false`) by default.
+workflow_enabled = true

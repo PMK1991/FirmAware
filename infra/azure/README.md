@@ -108,6 +108,15 @@ Each environment resource group contains:
   Dockerfile under a fourth user-assigned identity that can only *read*. In dev
   it scales to zero; in prod it holds one replica and sits on the delegated
   `snet-apps` subnet.
+- **Workflow** (`modules/workflow/`, gated on `workflow_enabled`) — Entra-only
+  Azure SQL Server + Serverless database (`GP_S_Gen5_2`, `auto_pause_delay_in_minutes = 60`,
+  `azuread_authentication_only = true`, zero SQL passwords, `SQLSecurityAuditEvents`
+  diagnostics to Log Analytics, plus a SQL Private Endpoint when `network_isolation = true`)
+  and keyless Azure Communication Services Email (`AzureManagedDomain`, scoped
+  custom role `Communication Email Sender` explicitly denying `listKeys/action`).
+  Container App operator write mode (`workflow_mode = "operator"`) is blocked by
+  a Terraform precondition unless `app_entra_auth_enabled = true`, and external
+  email actuation defaults off (`FIRMAWARE_ACTUATION_ENABLED = "false"`).
 - **Policy** — four built-in policy assignments at resource-group scope.
 
 ## Threat model

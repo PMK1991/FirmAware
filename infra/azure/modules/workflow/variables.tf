@@ -18,6 +18,11 @@ variable "resource_group_name" {
   description = "Resource group holding all environment resources."
 }
 
+variable "resource_group_id" {
+  type        = string
+  description = "Resource group ID used as the custom role definition assignable scope (Azure RBAC forbids leaf-resource assignable_scopes)."
+}
+
 variable "unique_suffix" {
   type        = string
   description = "Deterministic globally-unique suffix for SQL and ACS names."
@@ -36,12 +41,6 @@ variable "network_isolation" {
 variable "log_analytics_workspace_id" {
   type        = string
   description = "Existing Log Analytics workspace receiving SQL and ACS audit logs."
-}
-
-variable "log_retention_days" {
-  type        = number
-  default     = 90
-  description = "SQL extended auditing retention floor."
 }
 
 variable "sql_admin_login" {

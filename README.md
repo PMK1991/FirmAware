@@ -738,16 +738,34 @@ Class weighting is optional in the logistic search despite the near-balanced
 source classes. The final shipped family winner is not retrained after its
 holdout comparison.
 
+## Agentic workflow layer
+
+Above the ML risk model and RAG evidence layer, `src/firmaware/agents/` implements a bounded human-in-the-loop judgment and approval workflow designed in [`docs/design/agent-plan.md`](docs/design/agent-plan.md) and [`docs/design/agent-implementation-spec.md`](docs/design/agent-implementation-spec.md):
+
+- **Plain-Python Assessment Orchestrator:** Sequentially runs `ML Specialist → Policy Specialist (verbatim rules) → RAG Specialist (optional 1-hop covered-vendor refinement; 0-LLM-call out-of-corpus refusal) → Symmetric Checker (audits both ML OOD and RAG trust) → deterministic decide_verdict()` (`recommend_block`, `recommend_caution`, `recommend_deploy`), with two named guard checks (`OrchestratorError`).
+- **LangGraph Decision Briefing Agent (optional `agents` extra):** Activates *exclusively* on `recommend_caution`. Runs a bounded cyclic `StateGraph` (`prioritize → draft → det_check → cross_model_critique → revise`, max 2 revisions → fail-closed to `manual_review` with 0 emails sent) tailored per stakeholder role (`security_lead` vs `site_manager`).
+- **6-Table Workflow Store & 4 Actuation Guardrails:** Portable `WorkflowStore` (`SQLiteStore` locally; lazy Entra-only `AzureSQLStore` in Azure) plus kill switch (`FIRMAWARE_ACTUATION_ENABLED=false` default), recipient allowlist, idempotency, and hourly/per-deployment rate caps ahead of `SimulatedEmailSink` or keyless `AzureEmailSink`.
+- **Fail-Closed UI Boundary (`app.py`):** Public and Community Cloud deployments stay strictly read-only (`FIRMAWARE_WORKFLOW_MODE=readonly`). Operator write controls (Cross-Checker, caution-only Briefing trigger, Approval Queue, Outcome write-back) activate only when Container Apps Entra ID Easy Auth identity headers are present.
+
+```powershell
+# Offline deterministic assessment & evaluation (0 LLM calls)
+python -m firmaware.agents assess UPC_00055 --scores demo/scores.csv --upcoming demo/upcoming_deployments.csv --no-generate
+python -m firmaware.agents eval --upcoming demo/upcoming_deployments.csv --scores demo/scores.csv
+
+# Live Azure AI Foundry evaluation (Llama-3.3-70B-Instruct + gpt-oss-120b, keyless Entra ID)
+python -m firmaware.agents eval --live --upcoming demo/upcoming_deployments.csv --scores demo/scores.csv
+```
+
 ## Tests
 
 ```powershell
 python -m pytest -q
 ```
 
-Verified output on 2026-08-01:
+Verified output (ML + RAG + Agents + Azure IaC + App):
 
 ```text
-33 passed in 47.59s
+325 passed
 ```
 
 The suite covers the data contract, label behavior, signed version features,

@@ -34,10 +34,11 @@ resource "azurerm_mssql_server" "workflow" {
   }
 }
 
+# Routes SQL audit events to Log Analytics (whose retention is enforced at >=90
+# days). retention_in_days is omitted because no auditing storage account exists.
 resource "azurerm_mssql_server_extended_auditing_policy" "workflow" {
   server_id              = azurerm_mssql_server.workflow.id
   log_monitoring_enabled = true
-  retention_in_days      = var.log_retention_days
 }
 
 # Dev-only firewall rule when network_isolation = false so Azure Container Apps
@@ -134,12 +135,13 @@ resource "azurerm_monitor_diagnostic_setting" "acs" {
   }
 }
 
-# Narrowest keyless email-send role scoped strictly to this ACS resource.
-# Deliberately omits and denies listKeys/action so the runtime identity can
-# send approved briefings via Entra token without ever reading ACS access keys.
+# Narrowest keyless email-send role defined at resource-group scope (Azure RBAC
+# rejects leaf-resource assignable_scopes) and assigned strictly to this ACS
+# resource below. Deliberately omits and denies listKeys/action so the runtime
+# identity can send approved briefings via Entra token without reading ACS keys.
 resource "azurerm_role_definition" "acs_email_sender" {
   name        = "Communication Email Sender (${var.name_prefix})"
-  scope       = azurerm_communication_service.this.id
+  scope       = var.resource_group_id
   description = "Allows sending transactional emails through this ACS resource via Entra ID without listing access keys."
 
   permissions {
@@ -153,7 +155,7 @@ resource "azurerm_role_definition" "acs_email_sender" {
     ]
   }
 
-  assignable_scopes = [azurerm_communication_service.this.id]
+  assignable_scopes = [var.resource_group_id]
 }
 
 # Scoped strictly to the workflow ACS resource; app identity still holds zero

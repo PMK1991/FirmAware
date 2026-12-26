@@ -30,6 +30,7 @@ expected_scores_uri="${FIRMAWARE_SCORES_URI:?FIRMAWARE_SCORES_URI is required}"
 expected_client_id="${FIRMAWARE_APP_CLIENT_ID:?FIRMAWARE_APP_CLIENT_ID is required}"
 app_principal_id="${FIRMAWARE_APP_PRINCIPAL_ID:?FIRMAWARE_APP_PRINCIPAL_ID is required}"
 scores_scope="${FIRMAWARE_SCORES_CONTAINER_ID:-}"
+workflow_enabled="${FIRMAWARE_WORKFLOW_ENABLED:-false}"
 
 container_app="ca-firmaware-${env_name}"
 
@@ -249,6 +250,8 @@ python3 -c '
 import json, sys
 
 assignments = json.loads(sys.argv[1] or "[]")
+workflow_enabled = sys.argv[2].lower() == "true"
+env_name = sys.argv[3]
 roles = sorted(item["role"] for item in assignments)
 
 # Exactly what modules/identity/main.tf and modules/evidence/main.tf grant this
@@ -258,6 +261,7 @@ roles = sorted(item["role"] for item in assignments)
 expected = sorted(
     ["Storage Blob Data Reader"] * 3
     + ["AcrPull", "Search Index Data Reader", "Cognitive Services User"]
+    + ([f"Communication Email Sender (firmaware-{env_name})"] if workflow_enabled else [])
 )
 
 # Named individually so the failure says which one appeared, rather than just
@@ -288,8 +292,12 @@ if roles != expected:
     raise SystemExit(
         f"FAIL: app identity holds {roles}, expected exactly {expected}"
     )
-' "${assignments}" || exit 1
-pass "exactly six assignments: three Storage Blob Data Reader, AcrPull, Search Index Data Reader, Cognitive Services User"
+' "${assignments}" "${workflow_enabled}" "${env_name}" || exit 1
+if [[ "${workflow_enabled}" == "true" ]]; then
+  pass "exact seven assignments: base six read-only roles plus scoped Communication Email Sender (listKeys denied)"
+else
+  pass "exactly six assignments: three Storage Blob Data Reader, AcrPull, Search Index Data Reader, Cognitive Services User"
+fi
 pass "no write role, no append role, no vault role, no Contributor"
 
 # One more, and it is the assertion the others only imply: read access to the
