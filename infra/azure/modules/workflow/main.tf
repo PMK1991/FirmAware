@@ -8,6 +8,7 @@
 # --- Azure SQL Server & Serverless Database (Entra-only) ----------------------
 
 resource "azurerm_mssql_server" "workflow" {
+  # checkov:skip=CKV_AZURE_24:SQL extended auditing streams directly to Log Analytics (log_monitoring_enabled = true) with no auditing storage account, so Azure rejects storage retention_in_days; the Log Analytics workspace enforces the >=90-day retention floor instead
   # checkov:skip=CKV_AZURE_113:public_network_access_enabled is false whenever network_isolation is true (prod); dev relaxes private endpoints for cost while keeping Entra-only auth enforced
   # checkov:skip=CKV2_AZURE_2:SQL Vulnerability Assessment requires a storage account access key or SAS token, which conflicts with FirmAware zero-key storage (shared_access_key_enabled = false); SQLSecurityAuditEvents stream to Log Analytics instead
   # checkov:skip=CKV2_AZURE_27:Microsoft Defender for SQL bills per server per month; dev and initial rollout rely on Entra-only auth and Log Analytics SQLSecurityAuditEvents instead
