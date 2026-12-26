@@ -96,6 +96,12 @@ variable "entra_auth_enabled" {
   description = "Whether Container Apps built-in Entra ID authentication is enabled on this app. Required before workflow_mode can be set to operator."
 }
 
+variable "entra_client_id" {
+  type        = string
+  default     = ""
+  description = "Client ID (appId) of the single-tenant secretless Entra ID app registration (enableIdTokenIssuance = true, zero client secrets) used by Container Apps Easy Auth when entra_auth_enabled = true."
+}
+
 variable "workflow_env" {
   type        = map(string)
   default     = {}

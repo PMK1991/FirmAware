@@ -123,6 +123,14 @@ output "app_identity_client_id" {
   value = module.identity.app_identity_client_id
 }
 
+output "app_identity_name" {
+  value = module.identity.app_identity_name
+}
+
+output "app_entra_auth_enabled" {
+  value = tostring(var.app_entra_auth_enabled)
+}
+
 output "app_identity_principal_id" {
   description = "Read by smoke_test_app.sh, which asserts this principal holds four read-only assignments and nothing that can write."
   value       = module.identity.app_identity_principal_id
@@ -136,6 +144,10 @@ output "workflow_enabled" {
 
 output "workflow_sql_server_name" {
   value = var.workflow_enabled ? module.workflow[0].sql_server_name : null
+}
+
+output "workflow_sql_server_fqdn" {
+  value = var.workflow_enabled ? module.workflow[0].sql_server_fqdn : null
 }
 
 output "workflow_sql_database_name" {

@@ -266,6 +266,7 @@ module "app" {
 
   workflow_mode      = var.workflow_mode
   entra_auth_enabled = var.app_entra_auth_enabled
+  entra_client_id    = var.app_entra_client_id
   workflow_env = var.workflow_enabled ? {
     FIRMAWARE_WORKFLOW_DB_URI           = module.workflow[0].workflow_db_uri
     FIRMAWARE_ACS_ENDPOINT              = module.workflow[0].acs_endpoint

@@ -22,6 +22,10 @@ output "app_identity_id" {
   value = azurerm_user_assigned_identity.app.id
 }
 
+output "app_identity_name" {
+  value = azurerm_user_assigned_identity.app.name
+}
+
 output "app_identity_client_id" {
   description = "Set as AZURE_CLIENT_ID on the container. DefaultAzureCredential cannot pick a user-assigned identity without it."
   value       = azurerm_user_assigned_identity.app.client_id

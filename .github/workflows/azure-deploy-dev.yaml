@@ -143,7 +143,7 @@ jobs:
           AZURE_ACR_NAME: ${{ steps.registry.outputs.name }}
           FIRMAWARE_IMAGE_REPOSITORY: firmaware-app
           FIRMAWARE_IMAGE_TARGET: app
-          PIP_EXTRAS: app,azure
+          PIP_EXTRAS: app,azure,agents,azure-workflow
         run: |
           digest="$(bash deploy/azure/build.sh dev | sed -n 's/^image_digest=//p' | tail -1)"
           [[ -n "${digest}" ]] || { echo "::error::the page build emitted no digest" >&2; exit 1; }
@@ -189,15 +189,41 @@ jobs:
             echo "cicd_principal=$(terraform output -raw cicd_identity_principal_id)"
             echo "app_url=$(terraform output -raw app_url)"
             echo "app_client_id=$(terraform output -raw app_identity_client_id)"
+            echo "app_identity_name=$(terraform output -raw app_identity_name)"
+            echo "app_entra_auth=$(terraform output -raw app_entra_auth_enabled)"
             echo "app_principal=$(terraform output -raw app_identity_principal_id)"
             echo "scores_uri=$(terraform output -raw scores_uri)"
             echo "scores_container_id=$(terraform output -raw scores_container_id)"
             echo "workflow_enabled=$(terraform output -raw workflow_enabled)"
             echo "workflow_sql_server=$(terraform output -json workflow_sql_server_name | python3 -c 'import json,sys; print(json.load(sys.stdin) or "")')"
+            echo "workflow_sql_fqdn=$(terraform output -json workflow_sql_server_fqdn | python3 -c 'import json,sys; print(json.load(sys.stdin) or "")')"
             echo "workflow_sql_db=$(terraform output -json workflow_sql_database_name | python3 -c 'import json,sys; print(json.load(sys.stdin) or "")')"
             echo "workflow_db_uri=$(terraform output -json workflow_db_uri | python3 -c 'import json,sys; print(json.load(sys.stdin) or "")')"
             echo "workflow_acs_endpoint=$(terraform output -json workflow_acs_endpoint | python3 -c 'import json,sys; print(json.load(sys.stdin) or "")')"
           } >> "$GITHUB_OUTPUT"
+
+      # Refresh OIDC login before the workflow DB bootstrap and page smoke test:
+      # cold Docker builds + Terraform apply can exceed GitHub's 5-minute OIDC
+      # assertion window before az role assignment / Azure SQL token acquisition.
+      - name: Refresh Azure login before workflow DB bootstrap and page checks
+        uses: Azure/login@f5d393ae46f8fde4be8b75f32e3fc50e654ad0ca # v3.0.1
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      # Idempotently grants the Container App managed identity contained Entra
+      # SQL roles (via SID, zero Graph permissions), creates the 5 workflow
+      # tables, and seeds default site recipients.
+      - name: Bootstrap Entra-only Azure SQL workflow database
+        if: steps.tf.outputs.workflow_enabled == 'true'
+        env:
+          AZURE_WORKFLOW_SQL_SERVER: ${{ steps.tf.outputs.workflow_sql_server }}
+          AZURE_WORKFLOW_SQL_SERVER_FQDN: ${{ steps.tf.outputs.workflow_sql_fqdn }}
+          AZURE_WORKFLOW_SQL_DB: ${{ steps.tf.outputs.workflow_sql_db }}
+          FIRMAWARE_APP_IDENTITY_NAME: ${{ steps.tf.outputs.app_identity_name }}
+          FIRMAWARE_APP_CLIENT_ID: ${{ steps.tf.outputs.app_client_id }}
+        run: bash deploy/azure/init_workflow_db.sh
 
       # --- the page -------------------------------------------------------------
       # Independent of the model: it reads whatever the batch pipeline last
@@ -210,8 +236,8 @@ jobs:
         run: bash deploy/azure/deploy_app.sh dev "${{ env.TF_VAR_app_image }}"
 
       # On the revision's own hostname, while the live one keeps serving. This is
-      # also where the public-access decision is actively checked rather than
-      # assumed -- see section [2] of the script.
+      # also where the access decision (public vs Entra Easy Auth) is actively
+      # checked rather than assumed -- see section [2] of the script.
       - name: Smoke test the new revision
         env:
           FIRMAWARE_IMAGE_DIGEST: ${{ env.TF_VAR_app_image }}
@@ -220,6 +246,7 @@ jobs:
           FIRMAWARE_APP_PRINCIPAL_ID: ${{ steps.tf.outputs.app_principal }}
           FIRMAWARE_SCORES_CONTAINER_ID: ${{ steps.tf.outputs.scores_container_id }}
           FIRMAWARE_WORKFLOW_ENABLED: ${{ steps.tf.outputs.workflow_enabled }}
+          FIRMAWARE_APP_ENTRA_AUTH: ${{ steps.tf.outputs.app_entra_auth }}
         run: bash deploy/azure/smoke_test_app.sh dev "${{ steps.deploy_app.outputs.revision }}"
 
       - name: Promote the page

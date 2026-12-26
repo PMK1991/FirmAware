@@ -252,3 +252,58 @@ resource "azurerm_container_app" "this" {
     }
   }
 }
+
+# --- secretless Entra ID built-in authentication (Easy Auth v2) ---------------
+# Uses OIDC ID-token sign-in against a single-tenant Entra app registration with
+# enableIdTokenIssuance = true and ZERO client secrets (clientSecretSettingName
+# is deliberately omitted, so properties.configuration.secrets remains empty).
+# /_stcore/health stays excluded so readiness probes and smoke_test_app.sh [1]
+# work while every application route (and websocket) requires Entra sign-in.
+
+data "azurerm_client_config" "current" {}
+
+resource "azapi_resource" "auth_config" {
+  count = var.entra_auth_enabled ? 1 : 0
+
+  type                      = "Microsoft.App/containerApps/authConfigs@2024-03-01"
+  name                      = "current"
+  parent_id                 = azurerm_container_app.this.id
+  schema_validation_enabled = false
+
+  body = {
+    properties = {
+      platform = {
+        enabled = true
+      }
+      globalValidation = {
+        unauthenticatedClientAction = "RedirectToLoginPage"
+        redirectToProvider          = "azureactivedirectory"
+        excludedPaths               = ["/_stcore/health"]
+      }
+      identityProviders = {
+        azureActiveDirectory = {
+          enabled = true
+          registration = {
+            clientId     = var.entra_client_id
+            openIdIssuer = "https://sts.windows.net/${data.azurerm_client_config.current.tenant_id}/v2.0"
+          }
+          validation = {
+            allowedAudiences = [var.entra_client_id]
+          }
+        }
+      }
+      login = {
+        tokenStore = {
+          enabled = false
+        }
+      }
+    }
+  }
+
+  lifecycle {
+    precondition {
+      condition     = length(trimspace(var.entra_client_id)) > 0
+      error_message = "entra_client_id must be set to the Entra ID app registration clientId when entra_auth_enabled = true."
+    }
+  }
+}
