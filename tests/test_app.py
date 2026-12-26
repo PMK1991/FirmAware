@@ -749,6 +749,43 @@ class AppTests(unittest.TestCase):
                 self.assertEqual(page.exception, [])
                 self.assertIn("Approval Queue", page.radio[0].options)
 
+    def test_azuresql_uri_degrades_gracefully_without_pyodbc(self) -> None:
+        """The lean public app image installs `app,azure` without `pyodbc`; setting
+        FIRMAWARE_WORKFLOW_DB_URI=azuresql://... must never crash the page."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            environment = build_fixture(root)
+            environment.update(
+                {
+                    "FIRMAWARE_WORKFLOW_MODE": "readonly",
+                    "FIRMAWARE_WORKFLOW_DB_URI": (
+                        "azuresql://sql-firmaware-dev-fa7k.database.windows.net/firmaware-workflow"
+                    ),
+                    "FIRMAWARE_CORPUS_DIR": str(root / "no-corpus"),
+                }
+            )
+            with patch(
+                "importlib.util.find_spec",
+                side_effect=lambda name, *args, **kwargs: (
+                    None if name == "pyodbc" else find_spec(name, *args, **kwargs)
+                ),
+            ):
+                page = self.start(environment)
+                self.assertEqual(page.exception, [])
+                self.assertNotIn("Approval Queue", page.radio[0].options)
+                self.assertEqual(list(page.warning), [])
+
+                # Operator mode also stays up and surfaces a clear warning
+                environment["FIRMAWARE_WORKFLOW_MODE"] = "operator"
+                with patch("streamlit.context") as mock_ctx:
+                    mock_ctx.headers = {"X-MS-CLIENT-PRINCIPAL-NAME": "operator@contoso.com"}
+                    op_page = self.start(environment)
+                    self.assertEqual(op_page.exception, [])
+                    self.assertTrue(
+                        any("pyodbc" in w.value for w in op_page.warning),
+                        "operator mode should warn when pyodbc is missing",
+                    )
+
     def test_authenticated_operator_briefing_button_appears_only_on_caution(self) -> None:
         from firmaware.agents.contracts import (
             CheckerAssessment,
